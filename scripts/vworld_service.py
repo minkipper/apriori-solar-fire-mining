@@ -128,7 +128,9 @@ USABILITY_PREFIX_MAP: dict[str, str] = {
 _CACHE_LOCK = threading.Lock()
 _VIEWPORT_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _STATION_CACHE: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
+_WEATHER_CACHE: OrderedDict[tuple[float, float], tuple[float, dict[str, Any]]] = OrderedDict()
 MAX_CACHE_ENTRIES = 64
+WEATHER_CACHE_TTL_SEC = 600.0
 
 # 화기 취급 · 가연물 업종 브이월드 POI 정의: (검색키워드, 분류라벨, 위험가중치, 허용카테고리토큰, 음식점PCY여부)
 FIRE_POI_SPECS: list[tuple[str, str, int, tuple[str, ...], bool]] = [
@@ -209,7 +211,83 @@ def fetch_fire_prone_pois(
                 if dk not in dedup or p["weight"] > dedup[dk]["weight"]:
                     dedup[dk] = p
     return list(dedup.values())
-MAX_CACHE_ENTRIES = 64
+def fetch_live_weather(lat: float, lon: float) -> dict[str, Any]:
+    """Open-Meteo API로 지정 좌표의 실시간 기온(℃)·습도(%)·풍속(m/s) 및 한국 시간대·계절을 조회한다."""
+    cache_key = (round(lat, 2), round(lon, 2))
+    now_ts = time.time()
+    with _CACHE_LOCK:
+        cached = _WEATHER_CACHE.get(cache_key)
+        if cached and (now_ts - cached[0]) < WEATHER_CACHE_TTL_SEC:
+            _WEATHER_CACHE.move_to_end(cache_key)
+            return dict(cached[1])
+
+    params = urllib.parse.urlencode(
+        {
+            "latitude": f"{lat:.4f}",
+            "longitude": f"{lon:.4f}",
+            "current": "temperature_2m,relative_humidity_2m,wind_speed_10m",
+            "wind_speed_unit": "ms",
+            "timezone": "Asia/Seoul",
+        }
+    )
+    url = f"https://api.open-meteo.com/v1/forecast?{params}"
+    data = _fetch_json(url, timeout=8, retries=1)
+    curr = data.get("current") or {}
+
+    temp_c = round(float(curr.get("temperature_2m", 15.0)), 1)
+    humidity = int(round(float(curr.get("relative_humidity_2m", 50.0))))
+    humidity = max(0, min(100, humidity))
+    wind_ms = round(max(0.0, float(curr.get("wind_speed_10m", 2.0))), 1)
+    obs_str = str(curr.get("time") or "")
+
+    hour = 12
+    month = 4
+    try:
+        # 형식: "YYYY-MM-DDTHH:MM"
+        if len(obs_str) >= 13 and "T" in obs_str:
+            month = int(obs_str[5:7])
+            hour = int(obs_str[11:13])
+        else:
+            lt = time.localtime()
+            month = lt.tm_mon
+            hour = lt.tm_hour
+    except ValueError:
+        lt = time.localtime()
+        month = lt.tm_mon
+        hour = lt.tm_hour
+
+    if hour < 6:
+        time_item, time_label = "시간대:심야(00-06)", "심야"
+    elif hour < 18:
+        time_item, time_label = "시간대:주간(06-18)", "주간"
+    else:
+        time_item, time_label = "시간대:야간(18-24)", "야간"
+
+    if month in (12, 1, 2):
+        season_item, season_label = "계절:겨울", "겨울"
+    elif month <= 5:
+        season_item, season_label = "계절:봄", "봄"
+    elif month <= 8:
+        season_item, season_label = "계절:여름", "여름"
+    else:
+        season_item, season_label = "계절:가을", "가을"
+
+    result = {
+        "source": "Open-Meteo",
+        "temperature_c": temp_c,
+        "humidity": humidity,
+        "wind_ms": wind_ms,
+        "time_item": time_item,
+        "time_label": time_label,
+        "season_item": season_item,
+        "season_label": season_label,
+        "observed_at": obs_str,
+    }
+    with _CACHE_LOCK:
+        _WEATHER_CACHE[cache_key] = (now_ts, result)
+        while len(_WEATHER_CACHE) > MAX_CACHE_ENTRIES:
+            _WEATHER_CACHE.popitem(last=False)
+    return result
 
 
 def load_vworld_config() -> tuple[str, str]:
@@ -785,73 +863,49 @@ def compute_fire_risk(
     fire_poi_count: int = 0,
     fire_poi_score: int = 0,
 ) -> dict[str, Any]:
+    """순수 물리·공간 보완 점수(The Discard, 최대 40점)를 산출한다.
+
+    건물 구조·용도·소방서 출동거리는 PCY (k=2) 통계 점수(최대 60점)에서 반영하므로
+    이중 계산을 배제하고, 소방청 원본 데이터에 없는 GIS 고유 지표 4가지만 반영한다:
+      1) 노후도(준공연도): 최대 14점
+      2) 반경 30m 인접 밀집도: 최대 10점
+      3) 입점 화기 취급 업소 POI: 최대 10점
+      4) 소화전 이격 및 스프링클러 보정: 최대 6점
+    """
     age = max(0, CURRENT_YEAR - built_year)
-    score_age = 25 if age >= 40 else 21 if age >= 30 else 15 if age >= 20 else 9 if age >= 10 else 4
-
-    structure_scores = {
-        "일반목구조": 24,
-        "경량철골조(샌드위치패널)": 22,
-        "벽돌조": 15,
-        "일반철골조": 12,
-        "철근콘크리트조": 6,
-    }
-    score_structure = structure_scores.get(structure, 12)
+    score_age = 14 if age >= 40 else 11 if age >= 30 else 8 if age >= 20 else 5 if age >= 10 else 2
+    score_spread = 10 if neighbor_count_30m >= 8 else 8 if neighbor_count_30m >= 5 else 5 if neighbor_count_30m >= 3 else 3 if neighbor_count_30m >= 1 else 1
+    score_poi = min(10, max(0, fire_poi_score))
+    score_hydrant = min(6, round(dist_hydrant_m / 65.0))
     if has_sprinkler:
-        score_structure = max(2, score_structure - 4)
+        score_hydrant = max(0, score_hydrant - 3)
 
-    usage_scores = {
-        "전통시장/상점가": 19,
-        "창고/공장시설": 17,
-        "제1·2종 근린생활시설": 14,
-        "단독주택": 10,
-        "공동주택": 9,
-        "교육연구시설": 7,
-        "업무/공공시설": 6,
-    }
-    score_usage = usage_scores.get(usage, 10)
-    if floors >= 10 and not has_sprinkler:
-        score_usage = min(20, score_usage + 5)
-    elif has_sprinkler:
-        score_usage = max(3, score_usage - 3)
-
-    score_spread = 15 if neighbor_count_30m >= 8 else 12 if neighbor_count_30m >= 5 else 8 if neighbor_count_30m >= 3 else 5 if neighbor_count_30m >= 1 else 2
-    station_risk = min(8, round(dist_fire_station_m / 350.0))
-    hydrant_risk = min(7, round(dist_hydrant_m / 65.0))
-    score_access = min(15, station_risk + hydrant_risk)
-
-    total = min(100, max(0, score_age + score_structure + score_usage + score_spread + score_access + fire_poi_score))
-    grade = "위험(A)" if total >= 75 else "경고(B)" if total >= 60 else "주의(C)" if total >= 45 else "보통(D)" if total >= 30 else "안전(E)"
+    total = min(40, max(0, score_age + score_spread + score_poi + score_hydrant))
+    grade = "위험(A)" if total >= 32 else "경고(B)" if total >= 25 else "주의(C)" if total >= 18 else "보통(D)" if total >= 11 else "안전(E)"
 
     candidates: list[tuple[int, str]] = []
-    if fire_poi_count > 0 and fire_poi_score > 0:
-        candidates.append((max(8, fire_poi_score), f"화기 취급 업소 {fire_poi_count}곳 입점 (+{fire_poi_score}점)"))
+    if fire_poi_count > 0 and score_poi > 0:
+        candidates.append((score_poi + 4, f"화기 취급 업소 {fire_poi_count}곳 입점 (+{score_poi}점)"))
     if age >= 25:
         candidates.append((score_age, f"준공 {age}년 경과 노후화 (+{score_age}점)"))
-    if structure in {"일반목구조", "경량철골조(샌드위치패널)", "벽돌조"}:
-        candidates.append((score_structure, f"{structure} 구조 취약 (+{score_structure}점)"))
-    if usage in {"전통시장/상점가", "창고/공장시설", "제1·2종 근린생활시설"}:
-        candidates.append((score_usage, f"{usage} 화기·적재 위험 (+{score_usage}점)"))
     if neighbor_count_30m >= 4:
         candidates.append((score_spread, f"반경 30m 내 인접 건물 {neighbor_count_30m}동 밀집 (+{score_spread}점)"))
     if dist_hydrant_m > 120:
-        candidates.append((score_access, f"최근접 소화전 {round(dist_hydrant_m)}m 이격 (+{score_access}점)"))
-    elif dist_fire_station_m > 1200:
-        candidates.append((score_access, f"소방거점 {round(dist_fire_station_m)}m 원거리 (+{score_access}점)"))
+        candidates.append((score_hydrant + 2, f"최근접 소화전 {round(dist_hydrant_m)}m 이격 (+{score_hydrant}점)"))
     if not has_sprinkler and (floors >= 3 or usage in {"전통시장/상점가", "창고/공장시설", "제1·2종 근린생활시설"}):
-        candidates.append((8, "스프링클러 미설치"))
+        candidates.append((4, "스프링클러 미설치"))
 
     candidates.sort(key=lambda x: x[0], reverse=True)
-    factors = [t for _, t in candidates[:3]] or ["양호한 내화·방재 여건"]
+    factors = [t for _, t in candidates[:3]] or ["양호한 물리·방재 여건"]
 
     return {
         "risk_score": total,
         "risk_grade": grade,
         "score_age": score_age,
-        "score_structure": score_structure,
-        "score_usage": score_usage,
         "score_spread": score_spread,
-        "score_access": score_access,
-        "score_poi": fire_poi_score,
+        "score_hydrant": score_hydrant,
+        "score_poi": score_poi,
+        "score_discard_max": 40,
         "risk_factors": factors,
     }
 
@@ -1094,7 +1148,7 @@ def fuse_and_score_vworld_features(
         bldg_pois = poi_by_bldg.get(idx, [])
         fire_poi_count = len(bldg_pois)
         matched_poi_total += fire_poi_count
-        fire_poi_score = min(12, sum(p["weight"] for p in bldg_pois))
+        fire_poi_score = min(10, sum(p["weight"] for p in bldg_pois))
         type_counts: dict[str, int] = {}
         for p in bldg_pois:
             lbl = p["type_label"]

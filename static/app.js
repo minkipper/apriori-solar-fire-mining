@@ -47,10 +47,15 @@
     currentBuildings: null,
     currentMeta: null,
     colorMode: "risk",
+    weatherMode: "live",
+    temperature: null,
     timeItem: "시간대:주간(06-18)",
     seasonItem: "계절:봄",
     humidity: 50,
     wind: 2.5,
+    liveWeather: null,
+    lastWeatherLat: null,
+    lastWeatherLon: null,
     showStations: true,
     selectedId: null,
     layerById: new Map(),
@@ -63,6 +68,9 @@
     btnSearch: document.getElementById("btn-search"),
     searchResults: document.getElementById("search-results"),
     statusText: document.getElementById("status-text"),
+    weatherRow: document.getElementById("weather-row"),
+    weatherText: document.getElementById("weather-text"),
+    btnResetLive: document.getElementById("btn-reset-live"),
     btnToggleEnv: document.getElementById("btn-toggle-env"),
     envPanel: document.getElementById("env-panel"),
     envHumBadge: document.getElementById("env-hum-badge"),
@@ -215,17 +223,38 @@
     return Math.round(delta);
   }
 
+  function computeDiscardBase(props) {
+    if (Number(props.score_discard_max) === 40) {
+      return clamp(Math.round(Number(props.risk_score || 0)), 0, 40);
+    }
+    const age = Number(props.age || 0);
+    const sAge = age >= 40 ? 14 : age >= 30 ? 11 : age >= 20 ? 8 : age >= 10 ? 5 : 2;
+    const nb = Number(props.neighbor_count_30m || 0);
+    const sSpread = nb >= 8 ? 10 : nb >= 5 ? 8 : nb >= 3 ? 5 : nb >= 1 ? 3 : 1;
+    const sPoi = clamp(Math.round(Number(props.score_poi || props.fire_poi_score || 0)), 0, 10);
+    const distHyd = Number(props.dist_hydrant_m ?? 100);
+    let sHyd = Math.min(6, Math.round(distHyd / 65.0));
+    if (props.has_sprinkler) sHyd = Math.max(0, sHyd - 3);
+    return clamp(sAge + sSpread + sPoi + sHyd, 0, 40);
+  }
+
   function evaluateBuilding(props) {
-    const spatialBase = Math.round(Number(props.risk_score || 0) * 0.7);
+    // 순수 물리·공간 보완 점수(The Discard, 최대 40점): 노후도(14) + 밀집도(10) + 화기POI(10) + 소화전·스프링클러(6)
+    const spatialBase = computeDiscardBase(props);
+    // PCY(k=2) 통계 점수(최대 60점): 최고 위험 배수(log2) + 다중 발동 규칙(2~4순위) 복합 시너지
     const matchedRules = matchBuildingPcy(props);
     const maxLift = matchedRules.length > 0 ? matchedRules[0].max_ratio : 1.0;
     let pcyBonus = 0;
     if (maxLift > 1.0) {
-      pcyBonus = clamp(
-        Math.round(Math.log2(maxLift) * 8.5 + (matchedRules.length >= 3 ? 2 : 0)),
-        0,
-        30
-      );
+      const topPts = Math.log2(maxLift) * 17.0;
+      let extraLifts = 0;
+      for (let i = 1; i < Math.min(4, matchedRules.length); i++) {
+        if (matchedRules[i].max_ratio > 1.0) {
+          extraLifts += Math.log2(matchedRules[i].max_ratio);
+        }
+      }
+      const multiPts = Math.min(12.0, extraLifts * 2.5);
+      pcyBonus = clamp(Math.round(topPts + multiPts), 0, 60);
     }
     const weatherDelta = computeWeatherDelta(props);
     const dynamicScore = clamp(spatialBase + pcyBonus + weatherDelta, 0, 100);
@@ -350,8 +379,8 @@
 
     const wText = weatherDelta === 0 ? "" : ` · 기상 ${weatherDelta > 0 ? "+" : ""}${weatherDelta}점`;
     const poiScore = Number(p.score_poi || p.fire_poi_score || 0);
-    const poiPart = poiScore > 0 ? ` (화기업소 +${poiScore}점 포함)` : "";
-    el.icSplit.textContent = `물리·공간 ${spatialBase}점${poiPart} + PCY(k=2) +${pcyBonus}점${wText}`;
+    const poiPart = poiScore > 0 ? ` (화기업소 +${poiScore}점)` : "";
+    el.icSplit.textContent = `PCY(k=2) ${pcyBonus}/60 + 물리·공간 ${spatialBase}/40${poiPart}${wText}`;
 
     const poiCnt = Number(p.fire_poi_count || 0);
     if (poiCnt > 0) {
@@ -636,10 +665,10 @@
       </div>
 
       <div class="discard-box">
-        <strong>💡 PCY 단독 (k=2) + 브이월드 공간정보 결합 원리:</strong><br/>
+        <strong>PCY 단독 (k=2) 60점 + 순수 물리·공간(The Discard) 40점 + 실시간 기상 결합 원리:</strong><br/>
         <code>PCY</code> 알고리즘은 Pass 1에서 모든 2-항목 쌍을 <strong>${(pc.n_buckets || 32771).toLocaleString()}개 해시 버킷</strong>으로 압축해 비트맵을 만들고,
-        Pass 2에서 빈발 버킷을 통과한 <code>k=2</code> 위험 쌍(<strong>L2</strong>)만 고속 추출합니다.
-        여기에 브이월드의 실제 건축물대장 수치(연식·구조·층수·소방거리)를 복원해 결합했습니다.
+        Pass 2에서 빈발 버킷을 통과한 <code>k=2</code> 위험 쌍(<strong>L2</strong>)으로 건물 구조·용도·출동거리·환경 시너지(<strong>최대 60점</strong>)를 산출합니다.
+        여기에 소방청 원본 데이터에 없는 순수 GIS 지표(노후도·30m 밀집도·화기 POI·소화전, <strong>최대 40점</strong>)와 Open-Meteo 실시간 기상 보정을 중복 없이 결합했습니다.
       </div>
 
       <h3>1. PCY 단독 (k=2) 실행 요약</h3>
@@ -669,9 +698,80 @@
     `;
   }
 
+  function getTimeShortLabel(item) {
+    if (item.includes("심야")) return "심야";
+    if (item.includes("야간")) return "야간";
+    return "주간";
+  }
+
+  function getSeasonShortLabel(item) {
+    return item.replace("계절:", "") || "봄";
+  }
+
+  function updateWeatherBanner() {
+    const tLabel = getTimeShortLabel(state.timeItem);
+    const sLabel = getSeasonShortLabel(state.seasonItem);
+    const windStr = Number(state.wind).toFixed(1);
+    if (state.weatherMode === "live" && state.temperature !== null) {
+      el.weatherText.textContent = `현재 온도 ${Number(state.temperature).toFixed(1)}℃ · 습도 ${state.humidity}% · 풍속 ${windStr} m/s (${tLabel} · ${sLabel})`;
+      el.weatherRow.classList.remove("sim-mode");
+      el.btnResetLive.classList.add("hidden");
+    } else if (state.weatherMode === "sim") {
+      el.weatherText.textContent = `시뮬레이션 · 습도 ${state.humidity}% · 풍속 ${windStr} m/s (${tLabel} · ${sLabel})`;
+      el.weatherRow.classList.add("sim-mode");
+      el.btnResetLive.classList.remove("hidden");
+    } else {
+      el.weatherText.textContent = `습도 ${state.humidity}% · 풍속 ${windStr} m/s (${tLabel} · ${sLabel})`;
+      el.weatherRow.classList.remove("sim-mode");
+      el.btnResetLive.classList.add("hidden");
+    }
+  }
+
+  function applyLiveWeatherData(w) {
+    state.liveWeather = w;
+    state.weatherMode = "live";
+    state.temperature = w.temperature_c;
+    state.humidity = w.humidity;
+    state.wind = w.wind_ms;
+    state.timeItem = w.time_item;
+    state.seasonItem = w.season_item;
+    el.sliderHumidity.value = state.humidity;
+    el.sliderWind.value = state.wind;
+    document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+    updateEnvUiSync();
+  }
+
+  async function fetchLiveWeatherForCenter(force = false) {
+    const c = map.getCenter();
+    if (!force && state.weatherMode !== "live") return;
+    if (
+      !force &&
+      state.lastWeatherLat !== null &&
+      Math.abs(c.lat - state.lastWeatherLat) < 0.03 &&
+      Math.abs(c.lng - state.lastWeatherLon) < 0.03
+    ) {
+      return;
+    }
+    try {
+      const resp = await fetch(`/api/weather?lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}`);
+      if (!resp.ok) throw new Error("weather fetch failed");
+      const w = await resp.json();
+      state.lastWeatherLat = c.lat;
+      state.lastWeatherLon = c.lng;
+      if (force || state.weatherMode === "live") {
+        applyLiveWeatherData(w);
+        if (state.currentBuildings) restyleAll();
+      }
+    } catch {
+      if (state.temperature === null) {
+        updateWeatherBanner();
+      }
+    }
+  }
+
   function updateEnvUiSync() {
     el.valHumidity.textContent = `${state.humidity}%`;
-    el.valWind.textContent = `${state.wind} m/s`;
+    el.valWind.textContent = `${Number(state.wind).toFixed(1)} m/s`;
     el.envHumBadge.textContent = getHumidityBasketItem();
     document.querySelectorAll("#time-seg .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.time === state.timeItem);
@@ -679,6 +779,7 @@
     document.querySelectorAll("#season-seg .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.season === state.seasonItem);
     });
+    updateWeatherBanner();
   }
 
   function bindEvents() {
@@ -700,9 +801,19 @@
       el.btnToggleEnv.classList.toggle("active", !hidden);
     });
 
+    el.btnResetLive.addEventListener("click", () => {
+      state.weatherMode = "live";
+      if (state.liveWeather) {
+        applyLiveWeatherData(state.liveWeather);
+        restyleAll();
+      }
+      fetchLiveWeatherForCenter(true);
+    });
+
     document.querySelectorAll("#time-seg .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+        state.weatherMode = "sim";
         state.timeItem = btn.dataset.time;
         updateEnvUiSync();
         restyleAll();
@@ -712,6 +823,7 @@
     document.querySelectorAll("#season-seg .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+        state.weatherMode = "sim";
         state.seasonItem = btn.dataset.season;
         updateEnvUiSync();
         restyleAll();
@@ -720,6 +832,7 @@
 
     el.sliderHumidity.addEventListener("input", () => {
       document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+      state.weatherMode = "sim";
       state.humidity = Number(el.sliderHumidity.value);
       updateEnvUiSync();
       restyleAll();
@@ -727,6 +840,7 @@
 
     el.sliderWind.addEventListener("input", () => {
       document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+      state.weatherMode = "sim";
       state.wind = Number(el.sliderWind.value);
       updateEnvUiSync();
       restyleAll();
@@ -736,6 +850,7 @@
       btn.addEventListener("click", () => {
         document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
+        state.weatherMode = "sim";
         state.timeItem = btn.dataset.time;
         state.seasonItem = btn.dataset.season;
         state.humidity = Number(btn.dataset.humidity);
@@ -794,7 +909,10 @@
 
     map.on("moveend", () => {
       clearTimeout(moveTimer);
-      moveTimer = setTimeout(fetchViewportBuildings, 200);
+      moveTimer = setTimeout(() => {
+        fetchViewportBuildings();
+        fetchLiveWeatherForCenter(false);
+      }, 200);
     });
     map.on("zoomend", restyleAll);
   }
@@ -802,12 +920,17 @@
   async function init() {
     bindEvents();
     updateEnvUiSync();
-    try {
-      const pResp = await fetch("data/jochiwon_pcy_rules.json");
-      state.pcyData = pResp.ok ? await pResp.json() : null;
-    } catch {
-      state.pcyData = null;
-    }
+    await Promise.all([
+      (async () => {
+        try {
+          const pResp = await fetch("data/jochiwon_pcy_rules.json");
+          state.pcyData = pResp.ok ? await pResp.json() : null;
+        } catch {
+          state.pcyData = null;
+        }
+      })(),
+      fetchLiveWeatherForCenter(true),
+    ]);
     await fetchViewportBuildings();
   }
 

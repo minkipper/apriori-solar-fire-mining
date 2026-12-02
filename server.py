@@ -69,6 +69,23 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
+        if path == "/api/weather":
+            try:
+                lat = float((qs.get("lat", [""])[0] or "").strip())
+                lon = float((qs.get("lon", [""])[0] or "").strip())
+                if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+                    raise ValueError("위경도 범위를 벗어났습니다.")
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
+
+            try:
+                weather = vworld_service.fetch_live_weather(lat, lon)
+                self._send_json(weather)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=502)
+            return
+
         if path == "/api/vworld/status":
             key, domain = vworld_service.load_vworld_config()
             self._send_json({"configured": bool(key), "domain": domain})

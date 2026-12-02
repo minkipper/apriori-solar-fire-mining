@@ -134,6 +134,27 @@ body,
   padding: 0 2px;
 }
 
+.weather-row {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #334155;
+}
+
+.weather-row.sim-mode {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
 .link-btn {
   border: 1px solid #cbd5e1;
   background: #f8fafc;
