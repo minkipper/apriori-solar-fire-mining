@@ -3,13 +3,14 @@
 
 사용자의 일상적인 자연어 질문을 받아:
 1. Upstage Solar가 질문에서 조건(장소, 피해 기준, 상황 등)을 파악
-2. 115,237건 실제 데이터에서 표준 A-Priori(교재 §6.2, k=2) 알고리즘으로 2-항목 위험 쌍(L2) 및 피해 위험도(배수) 계산
+2. 230,071건(2020-2025년) 실제 데이터에서 표준 A-Priori(교재 §6.2, k=2) 알고리즘으로 2-항목 위험 쌍(L2) 및 피해 위험도(배수) 계산
 3. Solar가 결과를 종합하여 일상 언어로 친절하게 답변 + 맞춤형 예방 체크리스트 제공
 
 실행:
   python fire_agent_apriori.py
 """
 import csv
+import glob
 import gzip
 import json
 import os
@@ -21,9 +22,22 @@ from datetime import datetime
 from itertools import combinations
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_GZ = os.path.join(HERE, "data", "소방청_화재현황_20231231.csv.gz")
-DEFAULT_CSV = os.path.join(HERE, "data", "소방청_화재현황_20231231.csv")
-DATA_PATH = DEFAULT_GZ if os.path.exists(DEFAULT_GZ) else DEFAULT_CSV
+
+
+def resolve_default_data():
+    candidates = [
+        os.path.join(HERE, "data", "소방청_화재현황_2020_2025.csv.gz"),
+        os.path.join(HERE, "data", "fire_2020_2025"),
+        os.path.join(HERE, "data", "소방청_화재현황_20231231.csv.gz"),
+        os.path.join(HERE, "data", "소방청_화재현황_20231231.csv"),
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return candidates[0]
+
+
+DATA_PATH = resolve_default_data()
 SOLAR_URL = "https://api.upstage.ai/v1/chat/completions"
 
 
@@ -49,14 +63,49 @@ def to_float(s):
 
 
 def parse_dt(s):
+    v = (s or "").strip()
+    if not v:
+        return None
+    if v.isdigit():
+        try:
+            if len(v) >= 14:
+                return datetime.strptime(v[:14], "%Y%m%d%H%M%S")
+            if len(v) == 12:
+                return datetime.strptime(v, "%Y%m%d%H%M")
+        except ValueError:
+            return None
     try:
-        return datetime.strptime((s or "").strip()[:16], "%Y-%m-%d %H:%M")
+        return datetime.strptime(v[:16], "%Y-%m-%d %H:%M")
     except ValueError:
         return None
 
 
+def col(r, new_key, old_key):
+    v = r.get(new_key)
+    if v is None:
+        v = r.get(old_key)
+    return (v or "").strip()
+
+
+def iter_csv_rows(data_path):
+    files = sorted(glob.glob(os.path.join(data_path, "*.csv"))) if os.path.isdir(data_path) else [data_path]
+    for fp in files:
+        enc = "cp949" if "20231231" in os.path.basename(fp) else "utf-8-sig"
+        opener = gzip.open(fp, "rt", encoding=enc, errors="replace", newline="") if fp.endswith(".gz") else open(fp, encoding=enc, errors="replace", newline="")
+        with opener as f:
+            reader = csv.DictReader(f)
+            if reader.fieldnames:
+                reader.fieldnames = [h.strip().upper() for h in reader.fieldnames]
+            for r in reader:
+                yield r
+
+
 # ───────────────────────── 데이터 로딩 & 장바구니 ─────────────────────────
-SKIP_VALUES = {"", "미상", "해당없음", "기타", "N"}
+SKIP_VALUES = {
+    "", "미상", "미상(발화원인)", "해당없음",
+    "기타", "기타(발화원인)", "기타 조", "기타 즙",
+    "기타(건물구조조코드)", "기타(건물구조즙코드)", "N",
+}
 
 
 def build_basket(r):
@@ -67,17 +116,17 @@ def build_basket(r):
         if v not in SKIP_VALUES:
             items.add(f"{prefix}:{v}")
 
-    add("장소대", r.get("장소대분류"))
-    add("장소중", r.get("장소중분류"))
-    add("장소소", r.get("장소소분류"))
-    add("발화요인", r.get("발화요인대분류"))
-    add("발화열원", r.get("발화열원"))
-    add("최초착화물", r.get("최초착화물대분류"))
-    add("연소확대물", r.get("연소확대물대분류"))
-    add("구조", r.get("건물구조조"))
-    add("지붕", r.get("건물구조즙"))
+    add("장소대", col(r, "FCLT_PLC_LCLSF_NM", "장소대분류"))
+    add("장소중", col(r, "FCLT_PLC_MCLSF_NM", "장소중분류"))
+    add("장소소", col(r, "FCLT_PLC_SCLSF_NM", "장소소분류"))
+    add("발화요인", col(r, "IGTN_DMNT_LCLSF_NM", "발화요인대분류"))
+    add("발화열원", col(r, "IGTN_HTSRC_NM", "발화열원"))
+    add("최초착화물", col(r, "FRST_IGOBJ_LCLSF_NM", "최초착화물대분류"))
+    add("연소확대물", col(r, "CMBS_EXPOBJ_LCLSF_NM", "연소확대물대분류"))
+    add("구조", col(r, "BLDG_STRCTR_NM", "건물구조조"))
+    add("지붕", col(r, "BLDG_SRTRF_NM", "건물구조즙"))
 
-    floor = to_float(r.get("발화층"))
+    floor = to_float(col(r, "IGTN_FLR_NM", "발화층"))
     if floor is not None:
         if floor < 0:
             items.add("발화층:지하")
@@ -88,20 +137,20 @@ def build_basket(r):
         else:
             items.add("발화층:4층이상")
 
-    dt = parse_dt(r.get("접수일시"))
+    dt = parse_dt(col(r, "RCPT_DT", "접수일시"))
     if dt:
         items.add("시간대:" + ("심야(00-06)" if dt.hour < 6 else "주간(06-18)" if dt.hour < 18 else "야간(18-24)"))
         items.add("계절:" + ("겨울" if dt.month in (12, 1, 2) else "봄" if dt.month <= 5 else "여름" if dt.month <= 8 else "가을"))
-        arr = parse_dt(r.get("도착일시"))
+        arr = parse_dt(col(r, "GRNDS_ARVL_DT", "도착일시"))
         if arr and arr >= dt:
             mins = (arr - dt).total_seconds() / 60
             items.add("출동도착:" + ("7분이상" if mins >= 7 else "7분미만"))
 
-    hum = to_float(r.get("습도"))
+    hum = to_float(col(r, "HR_UNIT_HUM", "습도"))
     if hum is not None and hum > 0:
         items.add("습도:" + ("건조(<30)" if hum < 30 else "보통(30-60)" if hum < 60 else "습함(60+)"))
 
-    dist = to_float(r.get("소방서거리(km)"))
+    dist = to_float(col(r, "FRSTN_GRNDS_DSTNC", "소방서거리(km)"))
     if dist is not None and dist > 0:
         items.add("소방서거리:" + ("5km이상" if dist >= 5 else "5km미만"))
     return items
@@ -163,22 +212,20 @@ class FireDataset:
     """소방청 화재현황 데이터를 로드하고 A-Priori(k=2)로 위험 쌍을 조회하는 데이터셋."""
 
     def __init__(self, data_path=DATA_PATH):
-        print(f"⏳ 115,237건 소방청 화재 데이터 로딩 중... ({os.path.basename(data_path)})")
+        print(f"⏳ 소방청 화재 데이터 로딩 중... ({os.path.basename(data_path)})")
         t0 = time.perf_counter()
         self.rows = []
-        opener = gzip.open(data_path, "rt", encoding="cp949", errors="replace", newline="") if data_path.endswith(".gz") else open(data_path, encoding="cp949", errors="replace", newline="")
-        with opener as f:
-            for r in csv.DictReader(f):
-                basket = build_basket(r)
-                if basket:
-                    self.rows.append({
-                        "basket": basket,
-                        "prop": to_float(r.get("재산피해소계(천원)")) or 0,
-                        "cas": to_float(r.get("인명피해(명)소계")) or 0,
-                        "place_l": r.get("장소대분류") or "",
-                        "place_m": r.get("장소중분류") or "",
-                        "place_s": r.get("장소소분류") or "",
-                    })
+        for r in iter_csv_rows(data_path):
+            basket = build_basket(r)
+            if basket:
+                self.rows.append({
+                    "basket": basket,
+                    "prop": to_float(col(r, "PRPT_DAM_AMT", "재산피해소계(천원)")) or 0,
+                    "cas": to_float(col(r, "HNL_DAM_CNT", "인명피해(명)소계")) or 0,
+                    "place_l": col(r, "FCLT_PLC_LCLSF_NM", "장소대분류"),
+                    "place_m": col(r, "FCLT_PLC_MCLSF_NM", "장소중분류"),
+                    "place_s": col(r, "FCLT_PLC_SCLSF_NM", "장소소분류"),
+                })
         props = sorted(r["prop"] for r in self.rows)
         self.p95 = props[int(len(props) * 0.95)] if props else 0
         print(f"✅ 데이터 로딩 완료! 총 {len(self.rows):,}건 (소요 시간: {time.perf_counter()-t0:.2f}초)")
@@ -295,7 +342,7 @@ def parse_user_intent(user_msg, api_key, model):
 
 def generate_agent_response(user_msg, query_result, api_key, model):
     system = (
-        "당신은 115,237건의 실제 소방청 화재 통계(A-Priori k=2 알고리즘 결과)를 기반으로 답변하는 전문 화재 안전 AI 에이전트입니다.\n"
+        "당신은 230,071건(2020-2025년)의 실제 소방청 화재 통계(A-Priori k=2 알고리즘 결과)를 기반으로 답변하는 전문 화재 안전 AI 에이전트입니다.\n"
         "사용자가 일상적인 대화체로 질문하면 친절하고 신뢰감 있게 설명하세요.\n\n"
         "답변 작성 지침:\n"
         "1. 실제 통계 수치(배수, 건수 등)를 명확히 인용하여 근거를 제시할 것.\n"
@@ -363,7 +410,7 @@ def main():
         place = intent.get("place", "")
         target = intent.get("target", "property")
 
-        print(f"📊 [A-Priori k=2] 11만건 데이터 검색 중 (장소: '{place or '전체'}', 기준: {target})...", end="\r", flush=True)
+        print(f"📊 [A-Priori k=2] {len(dataset.rows):,}건 데이터 검색 중 (장소: '{place or '전체'}', 기준: {target})...", end="\r", flush=True)
         res, err = dataset.query_patterns(place_keyword=place, target=target, top_k=8)
 
         if err:

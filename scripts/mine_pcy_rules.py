@@ -1,4 +1,4 @@
-"""소방청 115,237건 화재 데이터 기반 PCY 단독 (k=2) 복합 위험 규칙 추출 스크립트.
+"""소방청 2020-2025년(230,071건) 화재 데이터 기반 PCY 단독 (k=2) 복합 위험 규칙 추출 스크립트.
 
 기존 빅데이터개론 프로젝트의 PCY(Park-Chen-Yu) 해시 비트맵 알고리즘만 사용하여
 k=2 (2-항목 빈발 쌍 L2) 복합 화재 위험 규칙(data/jochiwon_pcy_rules.json)을 생성한다.
@@ -12,6 +12,7 @@ import json
 import os
 import time
 from collections import Counter
+from collections.abc import Iterator
 from datetime import datetime
 from itertools import combinations
 from pathlib import Path
@@ -21,11 +22,19 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
 RULES_OUT = DATA_DIR / "jochiwon_pcy_rules.json"
 
-# 기존 빅데이터개론 프로젝트의 소방청 화재현황 원본 데이터 경로
-NFDS_GZ_PATH = Path(r"C:\Users\minki\OneDrive\Desktop\빅데이터개론 프로젝트\data\소방청_화재현황_20231231.csv.gz")
-NFDS_CSV_PATH = Path(r"C:\Users\minki\OneDrive\Desktop\빅데이터개론 프로젝트\data\소방청_화재현황_20231231.csv")
-
-SKIP_VALUES = {"", "미상", "해당없음", "기타", "N"}
+SKIP_VALUES = {
+    "",
+    "미상",
+    "미상(발화원인)",
+    "해당없음",
+    "기타",
+    "기타(발화원인)",
+    "기타 조",
+    "기타 즙",
+    "기타(건물구조조코드)",
+    "기타(건물구조즙코드)",
+    "N",
+}
 
 # 조치원읍 지도 건물 및 환경 시뮬레이터와 1:1 매핑 가능한 아이템 집합
 TARGET_USAGES = (
@@ -94,10 +103,28 @@ def to_float(val: str | None) -> float | None:
 
 
 def parse_dt(val: str | None) -> datetime | None:
+    v = (val or "").strip()
+    if not v:
+        return None
+    if v.isdigit():
+        try:
+            if len(v) >= 14:
+                return datetime.strptime(v[:14], "%Y%m%d%H%M%S")
+            if len(v) == 12:
+                return datetime.strptime(v, "%Y%m%d%H%M")
+        except ValueError:
+            return None
     try:
-        return datetime.strptime((val or "").strip()[:16], "%Y-%m-%d %H:%M")
+        return datetime.strptime(v[:16], "%Y-%m-%d %H:%M")
     except ValueError:
         return None
+
+
+def col(row: dict[str, str], new_key: str, old_key: str) -> str:
+    val = row.get(new_key)
+    if val is None:
+        val = row.get(old_key)
+    return (val or "").strip()
 
 
 def resolve_nfds_path() -> Path:
@@ -105,25 +132,48 @@ def resolve_nfds_path() -> Path:
     if env_override and Path(env_override).exists():
         return Path(env_override)
     candidates = [
+        DATA_DIR / "소방청_화재현황_2020_2025.csv.gz",
+        DATA_DIR / "fire_2020_2025",
         DATA_DIR / "소방청_화재현황_20231231.csv.gz",
         DATA_DIR / "소방청_화재현황_20231231.csv",
-        NFDS_GZ_PATH,
-        NFDS_CSV_PATH,
     ]
     for path in candidates:
         if path.exists():
             return path
     raise FileNotFoundError(
-        f"소방청 화재현황 원본 파일을 찾을 수 없습니다: {candidates[0]} 또는 {NFDS_GZ_PATH}"
+        f"소방청 화재현황 원본 파일을 찾을 수 없습니다: {candidates[0]}"
     )
+
+
+def iter_nfds_rows(nfds_path: Path) -> Iterator[dict[str, str]]:
+    """단일 CSV/.csv.gz 또는 연도별 CSV 폴더를 순회하며 컬럼명을 대문자로 정규화해 반환한다."""
+    if nfds_path.is_dir():
+        files = sorted(nfds_path.glob("*.csv"))
+    else:
+        files = [nfds_path]
+
+    for fpath in files:
+        is_legacy_cp949 = "20231231" in fpath.name
+        enc = "cp949" if is_legacy_cp949 else "utf-8-sig"
+        opener = (
+            gzip.open(fpath, "rt", encoding=enc, errors="replace", newline="")
+            if fpath.suffix == ".gz"
+            else open(fpath, encoding=enc, errors="replace", newline="")
+        )
+        with opener as f:
+            reader = csv.DictReader(f)
+            if reader.fieldnames:
+                reader.fieldnames = [h.strip().upper() for h in reader.fieldnames]
+            for row in reader:
+                yield row
 
 
 def build_pre_fire_basket(row: dict[str, str]) -> set[str]:
     """CSV 한 행에서 지도 건물·환경과 매칭 가능한 사전 관측 아이템 장바구니를 생성한다."""
     items: set[str] = set()
 
-    place_l = (row.get("장소대분류") or "").strip()
-    place_m = (row.get("장소중분류") or "").strip()
+    place_l = col(row, "FCLT_PLC_LCLSF_NM", "장소대분류")
+    place_m = col(row, "FCLT_PLC_MCLSF_NM", "장소중분류")
     if place_l == "교육시설" and place_m in {"학교", "연구,학원"}:
         place_m = "교육시설"
     if place_l:
@@ -135,25 +185,25 @@ def build_pre_fire_basket(row: dict[str, str]) -> set[str]:
         if candidate in MATCHABLE_ITEMS:
             items.add(candidate)
 
-    wall = (row.get("건물구조조") or "").strip()
+    wall = col(row, "BLDG_STRCTR_NM", "건물구조조")
     if wall:
         candidate = f"구조(기둥벽):{wall}"
         if candidate in MATCHABLE_ITEMS:
             items.add(candidate)
 
-    roof_raw = (row.get("건물구조즙") or "").strip()
+    roof_raw = col(row, "BLDG_SRTRF_NM", "건물구조즙")
     roof_norm = ROOF_NORMALIZE.get(roof_raw)
     if roof_norm:
         items.add(f"구조(지붕):{roof_norm}")
 
-    height = to_float(row.get("건물층수(지상)"))
+    height = to_float(col(row, "GRND_NOFL", "건물층수(지상)"))
     if height is not None and height >= 1:
         items.add(
             "건물규모:"
             + ("저층(1~2)" if height <= 2 else "중층(3~5)" if height <= 5 else "고층(6+)")
         )
 
-    dt = parse_dt(row.get("접수일시"))
+    dt = parse_dt(col(row, "RCPT_DT", "접수일시"))
     if dt:
         items.add(
             "시간대:"
@@ -171,12 +221,12 @@ def build_pre_fire_basket(row: dict[str, str]) -> set[str]:
                 else "가을"
             )
         )
-        arr = parse_dt(row.get("도착일시"))
+        arr = parse_dt(col(row, "GRNDS_ARVL_DT", "도착일시"))
         if arr and arr >= dt:
             mins = (arr - dt).total_seconds() / 60.0
             items.add("출동도착:" + ("7분이상" if mins >= 7.0 else "7분미만"))
 
-    hum = to_float(row.get("습도"))
+    hum = to_float(col(row, "HR_UNIT_HUM", "습도"))
     if hum is not None and hum > 0:
         items.add(
             "습도:"
@@ -281,44 +331,38 @@ def is_valid_composite_rule(items: tuple[str, ...]) -> bool:
 def mine_rules() -> None:
     nfds_path = resolve_nfds_path()
     print(f"[1/4] 소방청 데이터 로딩 중: {nfds_path}")
-    opener = (
-        gzip.open(nfds_path, "rt", encoding="cp949", errors="replace", newline="")
-        if nfds_path.suffix == ".gz"
-        else open(nfds_path, encoding="cp949", errors="replace", newline="")
-    )
 
     all_props: list[float] = []
     building_records: list[dict[str, Any]] = []
     n_total_fires = 0
 
-    with opener as f:
-        for row in csv.DictReader(f):
-            n_total_fires += 1
-            prop_val = to_float(row.get("재산피해소계(천원)")) or 0.0
-            all_props.append(prop_val)
+    for row in iter_nfds_rows(nfds_path):
+        n_total_fires += 1
+        prop_val = to_float(col(row, "PRPT_DAM_AMT", "재산피해소계(천원)")) or 0.0
+        all_props.append(prop_val)
 
-            place_l = (row.get("장소대분류") or "").strip()
-            place_m = (row.get("장소중분류") or "").strip()
-            if place_l in {"자동차,철도차량", "임야", ""} or place_m == "야외":
-                continue
+        place_l = col(row, "FCLT_PLC_LCLSF_NM", "장소대분류")
+        place_m = col(row, "FCLT_PLC_MCLSF_NM", "장소중분류")
+        if place_l in {"자동차,철도차량", "임야", ""} or place_m == "야외":
+            continue
 
-            basket = build_pre_fire_basket(row)
-            if len(basket) < 2:
-                continue
+        basket = build_pre_fire_basket(row)
+        if len(basket) < 2:
+            continue
 
-            cas_val = to_float(row.get("인명피해(명)소계")) or 0.0
-            cause = (row.get("발화요인대분류") or "").strip()
-            spread = (row.get("연소확대물대분류") or "").strip()
-            building_records.append(
-                {
-                    "basket": basket,
-                    "prop": prop_val,
-                    "cas": cas_val,
-                    "place_m": place_m,
-                    "cause": "" if cause in SKIP_VALUES else cause,
-                    "spread": "" if spread in SKIP_VALUES else spread,
-                }
-            )
+        cas_val = to_float(col(row, "HNL_DAM_CNT", "인명피해(명)소계")) or 0.0
+        cause = col(row, "IGTN_DMNT_LCLSF_NM", "발화요인대분류")
+        spread = col(row, "CMBS_EXPOBJ_LCLSF_NM", "연소확대물대분류")
+        building_records.append(
+            {
+                "basket": basket,
+                "prop": prop_val,
+                "cas": cas_val,
+                "place_m": place_m,
+                "cause": "" if cause in SKIP_VALUES else cause,
+                "spread": "" if spread in SKIP_VALUES else spread,
+            }
+        )
 
     all_props.sort()
     p95_prop = all_props[int(len(all_props) * 0.95)] if all_props else 0.0
