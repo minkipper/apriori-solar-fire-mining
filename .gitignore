@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.env
+.DS_Store
+Thumbs.db
+data/fire_2020_2025/

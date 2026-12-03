@@ -1,6 +1,8 @@
 # 🔥 A-Priori·PCY 알고리즘과 Upstage Solar 에이전트를 결합한 복합 화재 발생 위험 패턴 마이닝
 > **Composite Fire Risk Pattern Mining Combining A-Priori/PCY Algorithms and Upstage Solar Agents**  
 > **과목 (Course):** 2026-2 빅데이터개론 (Introduction to Big Data · Mining of Massive Datasets)
+>
+> **현재 구현:** 화재 위험도 지도(PCY k=2 + 브이월드) 실행 방법과 기능은 [docs/map-system.md](docs/map-system.md), 전국 재난 시스템 설계는 루트의 `전국 재난 위험 예측·알림 시스템 구상과 설계.md`를 보세요.
 
 ---
 
