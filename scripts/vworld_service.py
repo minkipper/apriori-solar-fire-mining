@@ -706,6 +706,111 @@ def compute_neighbor_counts(
     return counts
 
 
+# ───────────────────── 번짐 위험: 개인화 PageRank (교재 §5.1, §5.3) ─────────────────────
+# 불이 옆 건물로 옮겨 붙는 경로를 '링크'로, 불이 나기 쉬운 건물을 '순간이동 대상'으로 본다.
+# 건물 i -> 이웃 j 간선 가중치 = (1 - 거리/반경) × j의 가연성(구조). 순간이동 확률은 정적 위험도의 제곱에 비례.
+# 한 건물이 받는 점수 중 순간이동 몫을 뺀 나머지가 '이웃에서 흘러 들어온 위험'이다.
+SPREAD_RADIUS_M = 30.0
+SPREAD_BETA = 0.85
+SPREAD_FLAMMABILITY = {
+    "경량철골조(샌드위치패널)": 1.6,
+    "일반목구조": 1.6,
+    "일반철골조": 1.2,
+}
+
+
+def compute_spread_pagerank(
+    props_list: list[dict[str, Any]],
+    radius_m: float = SPREAD_RADIUS_M,
+    beta: float = SPREAD_BETA,
+    tol: float = 1e-9,
+    max_iter: int = 300,
+) -> dict[str, Any]:
+    """건물 속성 목록에 spread_* 필드를 채운다 (제자리 수정).
+
+    - spread_inflow: 이웃에서 흘러 들어온 위험 몫 × 건물 수 (1이면 화면 평균 몫)
+    - spread_pct: 현재 화면 건물 중 번짐 위험 백분위 (100에 가까울수록 위험)
+    - spread_risky_neighbors: 반경 안 이웃 중 정적 위험도 25점(경고) 이상인 건물 수
+    """
+    n = len(props_list)
+    if n == 0:
+        return {"buildings": 0}
+
+    lat0 = props_list[0]["centroid_lat"]
+    m_lon = 111320.0 * max(0.2, math.cos(math.radians(lat0)))
+    xy = [(p["centroid_lon"] * m_lon, p["centroid_lat"] * M_PER_DEG_LAT) for p in props_list]
+
+    grid: dict[tuple[int, int], list[int]] = {}
+    for i, (x, y) in enumerate(xy):
+        grid.setdefault((int(x // radius_m), int(y // radius_m)), []).append(i)
+
+    out_links: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+    risky_nb = [0] * n
+    for i, (x, y) in enumerate(xy):
+        gx, gy = int(x // radius_m), int(y // radius_m)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j in grid.get((gx + dx, gy + dy), ()):
+                    if j == i:
+                        continue
+                    d = math.hypot(x - xy[j][0], y - xy[j][1])
+                    if d > radius_m:
+                        continue
+                    w = (1.0 - d / radius_m) * SPREAD_FLAMMABILITY.get(props_list[j].get("structure", ""), 1.0)
+                    if w > 0:
+                        out_links[i].append((j, w))
+                    if float(props_list[j].get("risk_score", 0)) >= 25:
+                        risky_nb[i] += 1
+
+    weights = [float(p.get("risk_score", 0)) ** 2 for p in props_list]
+    total_w = sum(weights)
+    tele = [w / total_w for w in weights] if total_w > 0 else [1.0 / n] * n
+
+    # 희소 표현: 간선 목록만 저장하고 매 반복 r' = βMr + (β·막다른 몫 + (1-β))·t
+    norm_links = []
+    for links in out_links:
+        s = sum(w for _, w in links)
+        norm_links.append([(j, w / s) for j, w in links] if s > 0 else [])
+
+    r = tele[:]
+    link_in = [0.0] * n
+    iters = 0
+    for iters in range(1, max_iter + 1):
+        link_in = [0.0] * n
+        dead = 0.0
+        for i, links in enumerate(norm_links):
+            if not links:
+                dead += r[i]
+                continue
+            ri = beta * r[i]
+            for j, w in links:
+                link_in[j] += ri * w
+        jump = beta * dead + (1.0 - beta)
+        new = [link_in[j] + jump * tele[j] for j in range(n)]
+        diff = sum(abs(a - b) for a, b in zip(new, r))
+        r = new
+        if diff < tol:
+            break
+
+    # 순간이동(막다른 건물의 재분배 포함) 몫을 빼고, 이웃 링크로 받은 몫만 '번짐 위험'으로 쓴다.
+    inflow = [link_in[j] * n for j in range(n)]
+    order = sorted(range(n), key=lambda j: inflow[j])
+    for rank, j in enumerate(order):
+        p = props_list[j]
+        p["spread_inflow"] = round(inflow[j], 3)
+        p["spread_pct"] = round(100.0 * (rank + 1) / n, 1) if inflow[j] > 0 else 0.0
+        p["spread_risky_neighbors"] = risky_nb[j]
+
+    return {
+        "buildings": n,
+        "isolated": sum(1 for links in out_links if not links),
+        "iterations": iters,
+        "converged": iters < max_iter,
+        "beta": beta,
+        "radius_m": radius_m,
+    }
+
+
 def _parse_built_year(useapr_day: str) -> int | None:
     s = (useapr_day or "").strip()
     if len(s) >= 4 and s[:4].isdigit():
@@ -1218,8 +1323,11 @@ def fuse_and_score_vworld_features(
             },
         })
 
+    spread_stats = compute_spread_pagerank([f["properties"] for f in out_features])
+
     stats = {
         "total_buildings": len(out_features),
+        "spread_pagerank": spread_stats,
         "ledger_matched": ledger_matched_count,
         "fire_poi_total": matched_poi_total,
         "spbd_raw_count": len(spbd_raw),

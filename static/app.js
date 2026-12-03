@@ -282,6 +282,23 @@
     return "#22c55e";
   }
 
+  // 번짐 위험(개인화 PageRank) 백분위: 현재 화면 건물 중 상대 순위
+  function spreadColor(pct) {
+    const v = Number(pct || 0);
+    if (v >= 95) return "#ef4444";
+    if (v >= 80) return "#f97316";
+    if (v >= 50) return "#eab308";
+    if (v > 0) return "#38bdf8";
+    return "#22c55e";
+  }
+
+  function spreadText(p) {
+    if (p.spread_pct === undefined || p.spread_pct === null) return "-";
+    if (!p.spread_pct) return "인접 건물 없음 (번짐 경로 없음)";
+    const top = Math.max(1, Math.round(100 - Number(p.spread_pct)));
+    return `화면 내 상위 ${top}% · 반경 30m 고위험 이웃 ${p.spread_risky_neighbors || 0}동`;
+  }
+
   function ageColor(age) {
     if (age >= 40) return "#ef4444";
     if (age >= 30) return "#f97316";
@@ -299,6 +316,7 @@
     else if (state.colorMode === "usage") fillColor = USAGE_COLORS[props.usage] || "#94a3b8";
     else if (state.colorMode === "structure") fillColor = STRUCTURE_COLORS[props.structure] || "#94a3b8";
     else if (state.colorMode === "age") fillColor = ageColor(Number(props.age || 0));
+    else if (state.colorMode === "spread") fillColor = spreadColor(props.spread_pct);
 
     const selected = state.selectedId === props.id;
     if (highlight || selected) {
@@ -318,6 +336,9 @@
       else fillOpacity = 0.42;
     } else if (state.colorMode === "pcy") {
       fillOpacity = evalRes.maxLift >= 3.0 ? 0.82 : evalRes.maxLift >= 2.0 ? 0.64 : 0.42;
+    } else if (state.colorMode === "spread") {
+      const sp = Number(props.spread_pct || 0);
+      fillOpacity = sp >= 90 ? 0.85 : sp >= 70 ? 0.66 : 0.42;
     }
 
     const zoomedIn = map.getZoom() >= 16;
@@ -453,6 +474,7 @@
       ["준공연도", p.built_year ? `${p.built_year}년 (${p.age}년)` : "-"],
       ["지상층수", p.floors ? `${p.floors}층` : "-"],
       ["바닥 / 연면적", `${Math.round(p.footprint_area_m2 || 0).toLocaleString()}㎡ / ${Math.round(p.total_area_m2 || 0).toLocaleString()}㎡`],
+      ["번짐 위험 (PageRank)", spreadText(p)],
       ["화기 취급 업소", p.fire_poi_count > 0 ? `${p.fire_poi_count}곳 (${(p.fire_poi_types || []).join(", ")})` : "확인된 업소 없음"],
       ["최근접 소방서", p.nearest_fire_station ? `${p.nearest_fire_station} (${formatDist(p.dist_fire_station_m)})` : "-"],
       ["데이터 출처", p.data_source || "브이월드 GIS"],
