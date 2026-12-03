@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import gzip
 import json
+import math
 import os
 import time
 from collections import Counter
@@ -277,6 +278,10 @@ def pcy(
     frequent.update(l2)
 
     c2_reduction = round(1.0 - (len(cand2) / naive_c2_pairs), 4) if naive_c2_pairs else 0.0
+    # 해시 충돌 점검: L1 쌍이 서로 다른 버킷에 하나씩 들어가면(충돌 0) 비트맵은 '정확한 쌍 카운트'와 같아진다.
+    # 이 경우 PCY의 C2 절감은 가지치기 효과가 아니라 '빈발이 아닌 쌍의 비율'일 뿐이다 (교재 §6.3.1).
+    l1_pair_buckets = Counter(pair_hash(a, c, n_buckets) for a, c in combinations(l1, 2))
+    colliding_pairs = sum(cnt for cnt in l1_pair_buckets.values() if cnt > 1)
     stats: dict[str, Any] = {
         "algorithm": "PCY",
         "max_k": 2,
@@ -288,9 +293,57 @@ def pcy(
         "c2_candidates": len(cand2),
         "l2_frequent_pairs": len(l2),
         "c2_reduction": c2_reduction,
+        "l1_pair_buckets_used": len(l1_pair_buckets),
+        "colliding_l1_pairs": colliding_pairs,
+        # 버킷 카운터 수 대비 삼각행렬(모든 L1 쌍 카운터) 수. 1보다 크면 PCY가 메모리를 더 쓴다.
+        "bucket_to_triangular_ratio": round(n_buckets / naive_c2_pairs, 1) if naive_c2_pairs else None,
         "seconds": round(time.perf_counter() - t0, 3),
     }
     return frequent, stats
+
+
+# ───────────────────── 향상도 + 본페로니 검정 (교재 §6.1.3, §1.2) ─────────────────────
+BONFERRONI_ALPHA = 0.05
+MIN_LIFT = 1.15
+
+
+def binom_upper_tail(k: int, n: int, p: float) -> float:
+    """P(X >= k), X ~ Binomial(n, p). 정확한 이항 꼬리 확률 (표준 라이브러리만 사용)."""
+    if k <= 0:
+        return 1.0
+    if k > n:
+        return 0.0
+    if k <= n * p:
+        # 기대값 이하에서는 꼬리 확률이 0.5 근처 이상이므로 유의할 수 없다.
+        return 1.0
+    log_p, log_q = math.log(p), math.log1p(-p)
+    log_coef = math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+    log_term = log_coef + k * log_p + (n - k) * log_q
+    total, term_max = 0.0, log_term
+    i = k
+    while i <= n:
+        total += math.exp(log_term - term_max)
+        if math.exp(log_term - term_max) < 1e-16:
+            break
+        # 다음 항: C(n, i+1) p^(i+1) q^(n-i-1) = 현재 항 × (n-i)/(i+1) × p/q
+        log_term += math.log(n - i) - math.log(i + 1) + log_p - log_q
+        i += 1
+    return min(1.0, math.exp(term_max) * total)
+
+
+def lift_stats(count_hit: int, total: int, n_hit: int, n_all: int) -> dict[str, float]:
+    """규칙 {A, B} -> 결과 의 신뢰도·향상도·p값.
+
+    신뢰도 = P(결과 | A, B), 향상도 = 신뢰도 / P(결과) (결과의 기본 비율).
+    p값은 '이 쌍의 화재에서 결과 비율이 기본 비율과 같다'는 가정의 단측 이항 검정.
+    """
+    base = n_hit / n_all
+    conf = count_hit / total if total else 0.0
+    return {
+        "confidence": conf,
+        "lift": conf / base if base else 0.0,
+        "p_value": binom_upper_tail(count_hit, total, base),
+    }
 
 
 def build_checklist(items: list[str], top_cause: str, top_spread: str, primary_target: str) -> str:
@@ -432,7 +485,7 @@ def mine_rules() -> None:
     }
     print(f"      유효 k=2 후보 쌍 {len(valid_cands):,}개 통계 검증 중 ...")
 
-    # 전체 75,798건 기준 정밀 통계(재산/인명 건수, 배수, 주요 발화요인/연소확대물) 산출
+    # 전체 건축물 화재 기준 정밀 통계(재산/인명 건수, 향상도, 주요 발화요인/연소확대물) 산출
     relevant_ids = {i for s in valid_cands for i in s}
 
     total_cnt: Counter[tuple[int, ...]] = Counter()
@@ -459,8 +512,11 @@ def mine_rules() -> None:
                 if sp_val:
                     spread_cnt.setdefault(comb, Counter())[sp_val] += 1
 
-    n_rest_prop = n_building - n_heavy_prop
-    n_rest_cas = n_building - n_heavy_cas
+    # 본페로니 보정 (교재 §1.2): 어휘 37개의 모든 2-쌍 × 결과 2종(대형 재산피해, 인명피해)을 검정한 것으로 본다.
+    # 마이닝으로 후보를 좁혔더라도 후보 선정 자체가 같은 데이터로 이루어졌으므로 전체 쌍 수로 나누는 것이 보수적이다.
+    n_tests = (len(vocab) * (len(vocab) - 1) // 2) * 2
+    alpha_per_test = BONFERRONI_ALPHA / n_tests
+    rejected = {"support": 0, "lift": 0, "bonferroni": 0}
 
     scored_rules: list[dict[str, Any]] = []
     for comb in valid_cands:
@@ -468,22 +524,29 @@ def mine_rules() -> None:
         cp = prop_cnt[comb]
         cc = cas_cnt[comb]
         if tot < 15 or max(cp, cc) < 5:
+            rejected["support"] += 1
             continue
 
-        sup_p = cp / n_heavy_prop
-        sup_rp = (tot - cp + 0.5) / n_rest_prop
-        ratio_prop = sup_p / sup_rp
+        st_p = lift_stats(cp, tot, n_heavy_prop, n_building)
+        st_c = lift_stats(cc, tot, n_heavy_cas, n_building)
+        sig_p = st_p["p_value"] < alpha_per_test and st_p["lift"] >= MIN_LIFT
+        sig_c = st_c["p_value"] < alpha_per_test and st_c["lift"] >= MIN_LIFT
 
-        sup_c = cc / n_heavy_cas
-        sup_rc = (tot - cc + 0.5) / n_rest_cas
-        ratio_cas = sup_c / sup_rc
-
-        max_ratio = max(ratio_prop, ratio_cas)
-        if max_ratio < 1.15:
+        if max(st_p["lift"], st_c["lift"]) < MIN_LIFT:
+            rejected["lift"] += 1
             continue
+        if not (sig_p or sig_c):
+            # 향상도는 1.15 이상이지만 우연(다중 검정)으로 설명될 수 있는 쌍
+            rejected["bonferroni"] += 1
+            continue
+
+        # 대표 결과: 유의한 결과 중 향상도가 큰 쪽
+        if sig_p and (not sig_c or st_p["lift"] >= st_c["lift"]):
+            primary_target, max_lift = "대형 재산피해", st_p["lift"]
+        else:
+            primary_target, max_lift = "인명피해", st_c["lift"]
 
         items = [vocab[i] for i in comb]
-        primary_target = "대형 재산피해" if ratio_prop >= ratio_cas else "인명피해"
 
         top_cause_str = "미상"
         if comb in cause_cnt and cause_cnt[comb]:
@@ -495,7 +558,7 @@ def mine_rules() -> None:
             sname, snum = spread_cnt[comb].most_common(1)[0]
             top_spread_str = f"{sname} ({round(snum / tot * 100)}%)"
 
-        audit_label = "실질 복합 위험 패턴" if max_ratio >= 2.0 else "주의 복합 위험 패턴"
+        audit_label = "실질 복합 위험 패턴" if max_lift >= 2.0 else "주의 복합 위험 패턴"
         checklist = build_checklist(items, top_cause_str, top_spread_str, primary_target)
 
         scored_rules.append(
@@ -504,12 +567,16 @@ def mine_rules() -> None:
                 "k": len(items),
                 "total_fires": tot,
                 "count_prop": cp,
-                "sup_prop": round(sup_p, 4),
-                "ratio_prop": round(ratio_prop, 2),
+                "confidence_prop": round(st_p["confidence"], 4),
+                "lift_prop": round(st_p["lift"], 2),
+                "p_prop": float(f"{st_p['p_value']:.3g}"),
+                "significant_prop": sig_p,
                 "count_cas": cc,
-                "sup_cas": round(sup_c, 4),
-                "ratio_cas": round(ratio_cas, 2),
-                "max_ratio": round(max_ratio, 2),
+                "confidence_cas": round(st_c["confidence"], 4),
+                "lift_cas": round(st_c["lift"], 2),
+                "p_cas": float(f"{st_c['p_value']:.3g}"),
+                "significant_cas": sig_c,
+                "max_lift": round(max_lift, 2),
                 "primary_target": primary_target,
                 "top_cause": top_cause_str,
                 "top_spread": top_spread_str,
@@ -523,18 +590,18 @@ def mine_rules() -> None:
     for usage in TARGET_USAGES:
         u_tag = f"장소중:{usage}"
         u_rules = [r for r in scored_rules if u_tag in r["items"]]
-        u_prop = sorted(u_rules, key=lambda r: (-r["ratio_prop"], -r["count_prop"]))[:16]
-        u_cas = sorted(u_rules, key=lambda r: (-r["ratio_cas"], -r["count_cas"]))[:12]
+        u_prop = sorted(u_rules, key=lambda r: (-r["lift_prop"], -r["count_prop"]))[:16]
+        u_cas = sorted(u_rules, key=lambda r: (-r["lift_cas"], -r["count_cas"]))[:12]
         for r in u_prop + u_cas:
             selected_map[tuple(r["items"])] = r
 
-    global_top = sorted(scored_rules, key=lambda r: (-r["max_ratio"], -r["total_fires"]))[:80]
+    global_top = sorted(scored_rules, key=lambda r: (-r["max_lift"], -r["total_fires"]))[:80]
     for r in global_top:
         selected_map[tuple(r["items"])] = r
 
     final_rules = sorted(
         selected_map.values(),
-        key=lambda r: (-r["max_ratio"], -max(r["count_prop"], r["count_cas"])),
+        key=lambda r: (-r["max_lift"], -max(r["count_prop"], r["count_cas"])),
     )
 
     output = {
@@ -548,6 +615,20 @@ def mine_rules() -> None:
             "n_heavy_property": n_heavy_prop,
             "n_casualty": n_heavy_cas,
             "vocab_size": len(vocab),
+            "rule_metric": "lift",
+            "rule_metric_note": "향상도 = P(결과 | 두 조건) / P(결과). 1이면 무관, 2면 기본 비율의 2배",
+            "base_rate_property": round(n_heavy_prop / n_building, 4),
+            "base_rate_casualty": round(n_heavy_cas / n_building, 4),
+            "significance": {
+                "method": "단측 이항 검정 + 본페로니 보정",
+                "alpha": BONFERRONI_ALPHA,
+                "n_tests": n_tests,
+                "alpha_per_test": float(f"{alpha_per_test:.3g}"),
+                "min_lift": MIN_LIFT,
+                "n_candidates": len(valid_cands),
+                "rejected": rejected,
+                "n_significant": len(scored_rules),
+            },
             "benchmark": {
                 "min_support": 0.01,
                 "min_count": bench_min_count,
@@ -565,6 +646,10 @@ def mine_rules() -> None:
     RULES_OUT.write_text(
         json.dumps(output, ensure_ascii=False, indent=2),
         encoding="utf-8",
+    )
+    print(
+        f"      본페로니: 검정 {n_tests}회, 쌍별 유의수준 {alpha_per_test:.2g} -> "
+        f"유의 {len(scored_rules)}개 (탈락: 지지도 {rejected['support']}, 향상도 {rejected['lift']}, 본페로니 {rejected['bonferroni']})"
     )
     print(f"[4/4] 저장 완료: {RULES_OUT} (최종 규칙 {len(final_rules)}개)")
 

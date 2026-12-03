@@ -198,7 +198,7 @@
       }
       if (ok) matched.push(rule);
     }
-    matched.sort((a, b) => b.max_ratio - a.max_ratio || b.total_fires - a.total_fires);
+    matched.sort((a, b) => b.max_lift - a.max_lift || b.total_fires - a.total_fires);
     state.pcyCache.set(cacheKey, matched);
     return matched;
   }
@@ -238,19 +238,31 @@
     return clamp(sAge + sSpread + sPoi + sHyd, 0, 40);
   }
 
+  // 가장 강한 규칙의 향상도가 PCY 최고점(45점)에 대응하도록 log2 계수를 데이터에서 정한다.
+  // 45점은 '배수' 시절 등급 분포를 가장 잘 유지하는 값이다 (조치원읍 8,490동 × 조건 3종에서 등급 변경이 가장 적음).
+  const PCY_TOP_POINTS = 45.0;
+  function getPcyTopCoef() {
+    if (state.pcyTopCoef) return state.pcyTopCoef;
+    const rules = state.pcyData?.rules || [];
+    const top = rules.reduce((m, r) => Math.max(m, Number(r.max_lift || 0)), 0);
+    state.pcyTopCoef = top > 1.0 ? PCY_TOP_POINTS / Math.log2(top) : 17.0;
+    return state.pcyTopCoef;
+  }
+
   function evaluateBuilding(props) {
     // 순수 물리·공간 보완 점수(The Discard, 최대 40점): 노후도(14) + 밀집도(10) + 화기POI(10) + 소화전·스프링클러(6)
     const spatialBase = computeDiscardBase(props);
-    // PCY(k=2) 통계 점수(최대 60점): 최고 위험 배수(log2) + 다중 발동 규칙(2~4순위) 복합 시너지
+    // PCY(k=2) 통계 점수(최대 60점): 최고 향상도(log2) + 다중 발동 규칙(2~4순위) 복합 시너지
+    // 향상도 = P(대형 피해 | 두 조건) / P(대형 피해). 가장 강한 규칙이 PCY_TOP_POINTS점이 되도록 맞춘다.
     const matchedRules = matchBuildingPcy(props);
-    const maxLift = matchedRules.length > 0 ? matchedRules[0].max_ratio : 1.0;
+    const maxLift = matchedRules.length > 0 ? matchedRules[0].max_lift : 1.0;
     let pcyBonus = 0;
     if (maxLift > 1.0) {
-      const topPts = Math.log2(maxLift) * 17.0;
+      const topPts = Math.log2(maxLift) * getPcyTopCoef();
       let extraLifts = 0;
       for (let i = 1; i < Math.min(4, matchedRules.length); i++) {
-        if (matchedRules[i].max_ratio > 1.0) {
-          extraLifts += Math.log2(matchedRules[i].max_ratio);
+        if (matchedRules[i].max_lift > 1.0) {
+          extraLifts += Math.log2(matchedRules[i].max_lift);
         }
       }
       const multiPts = Math.min(12.0, extraLifts * 2.5);
@@ -263,7 +275,7 @@
   }
 
   function pcyLiftColor(lift) {
-    if (lift >= 6.0) return "#ef4444";
+    if (lift >= 4.0) return "#ef4444";
     if (lift >= 3.0) return "#f97316";
     if (lift >= 2.0) return "#eab308";
     if (lift > 1.0) return "#38bdf8";
@@ -316,6 +328,15 @@
       fillColor,
       fillOpacity,
     };
+  }
+
+  function pct(x) {
+    return `${(Number(x || 0) * 100).toFixed(1)}%`;
+  }
+
+  function baseRate(kind) {
+    const meta = state.pcyData?.metadata || {};
+    return kind === "property" ? meta.base_rate_property : meta.base_rate_casualty;
   }
 
   function formatDist(m) {
@@ -412,11 +433,11 @@
         card.innerHTML = `
           <div class="pcy-rule-top">
             <span class="pcy-audit-badge">${rule.audit_label}</span>
-            <span class="pcy-lift-badge">${rule.primary_target} ${rule.max_ratio.toFixed(1)}배</span>
+            <span class="pcy-lift-badge">${rule.primary_target} 향상도 ${rule.max_lift.toFixed(1)}</span>
           </div>
           <div class="pcy-tags">${tagsHtml}</div>
           <div class="pcy-stats-line">
-            소방청 ${rule.total_fires.toLocaleString()}건 중 대형재산 ${rule.count_prop}건(<strong>${rule.ratio_prop}배</strong>) · 인명피해 ${rule.count_cas}건(<strong>${rule.ratio_cas}배</strong>)<br/>
+            이 조건의 화재 ${rule.total_fires.toLocaleString()}건 중 대형재산 ${rule.count_prop}건(<strong>${pct(rule.confidence_prop)}</strong>, 평균 ${pct(baseRate("property"))}) · 인명피해 ${rule.count_cas}건(<strong>${pct(rule.confidence_cas)}</strong>, 평균 ${pct(baseRate("casualty"))})<br/>
             발화: <strong>${rule.top_cause}</strong> · 확산: <strong>${rule.top_spread}</strong>
           </div>
           <div class="pcy-checklist">✓ ${rule.checklist}</div>
@@ -640,6 +661,11 @@
     const meta = state.pcyData.metadata;
     const bench = meta.benchmark || {};
     const pc = bench.pcy || {};
+    const sig = meta.significance || {};
+    const rej = sig.rejected || {};
+    const collisionNote = pc.colliding_l1_pairs === 0
+      ? `L1 쌍 ${(pc.naive_c2_pairs || 0).toLocaleString()}개가 버킷 ${(pc.l1_pair_buckets_used || 0).toLocaleString()}개에 하나씩 들어가 <strong>해시 충돌이 0</strong>입니다. 이 규모에서는 비트맵이 정확한 쌍 카운트와 같아서, 위 절감 비율은 가지치기 효과가 아니라 '빈발이 아닌 쌍의 비율'입니다. 버킷 카운터는 모든 쌍을 직접 세는 삼각행렬의 ${pc.bucket_to_triangular_ratio ?? "-"}배라, 메모리 이득은 품목이 훨씬 많아질 때(전국·다재난 확장) 생깁니다.`
+      : `L1 쌍 중 ${(pc.colliding_l1_pairs || 0).toLocaleString()}개가 다른 쌍과 버킷을 공유했습니다.`;
     const topRules = (state.pcyData.rules || []).slice(0, 12);
 
     const rowsHtml = topRules
@@ -648,7 +674,7 @@
         <tr>
           <td>${i + 1}</td>
           <td>${r.items.join(" + ")}</td>
-          <td><strong>${r.max_ratio.toFixed(1)}배</strong> (${r.primary_target})</td>
+          <td><strong>${r.max_lift.toFixed(2)}</strong> (${r.primary_target}, ${r.total_fires.toLocaleString()}건 중 ${pct(r.primary_target === "인명피해" ? r.confidence_cas : r.confidence_prop)})</td>
           <td>${r.top_cause}</td>
           <td>${r.top_spread}</td>
         </tr>
@@ -660,14 +686,16 @@
       <div class="bench-grid">
         <div class="bench-kpi"><span>원본 소방청 데이터</span><strong>${meta.n_total_fires.toLocaleString()}건</strong></div>
         <div class="bench-kpi"><span>건축물 화재 분석</span><strong>${meta.n_building_fires.toLocaleString()}건</strong></div>
-        <div class="bench-kpi"><span>PCY C2 후보 절감률</span><strong>${((bench.c2_reduction || 0) * 100).toFixed(1)}%</strong></div>
-        <div class="bench-kpi"><span>추출 규칙 (k=2 쌍)</span><strong>${meta.rule_count}개</strong></div>
+        <div class="bench-kpi"><span>빈발이 아닌 쌍 비율</span><strong>${((bench.c2_reduction || 0) * 100).toFixed(1)}%</strong></div>
+        <div class="bench-kpi"><span>본페로니 통과 규칙</span><strong>${meta.rule_count}개</strong></div>
       </div>
 
       <div class="discard-box">
         <strong>PCY 단독 (k=2) 60점 + 순수 물리·공간(The Discard) 40점 + 실시간 기상 결합 원리:</strong><br/>
-        <code>PCY</code> 알고리즘은 Pass 1에서 모든 2-항목 쌍을 <strong>${(pc.n_buckets || 32771).toLocaleString()}개 해시 버킷</strong>으로 압축해 비트맵을 만들고,
+        <code>PCY</code> 알고리즘은 Pass 1에서 모든 2-항목 쌍을 <strong>${(pc.n_buckets || 32771).toLocaleString()}개 해시 버킷</strong>에 세어 비트맵을 만들고,
         Pass 2에서 빈발 버킷을 통과한 <code>k=2</code> 위험 쌍(<strong>L2</strong>)으로 건물 구조·용도·출동거리·환경 시너지(<strong>최대 60점</strong>)를 산출합니다.
+        규칙의 세기는 <strong>향상도</strong>(두 조건이 겹친 화재에서 대형 피해가 난 비율 ÷ 전체 평균 비율)로 나타내고,
+        쌍 ${sig.n_tests ? sig.n_tests.toLocaleString() : "-"}개를 동시에 검정한 점을 고려해 <strong>본페로니 보정</strong>(쌍별 유의수준 ${sig.alpha_per_test ?? "-"})을 통과한 규칙만 씁니다.
         여기에 소방청 원본 데이터에 없는 순수 GIS 지표(노후도·30m 밀집도·화기 POI·소화전, <strong>최대 40점</strong>)와 Open-Meteo 실시간 기상 보정을 중복 없이 결합했습니다.
       </div>
 
@@ -681,17 +709,36 @@
             <td><strong>PCY 단독 (k=${meta.max_k || 2})</strong></td>
             <td>${pc.l1_frequent_items || "-"}개</td>
             <td>${(pc.naive_c2_pairs || bench.naive_c2_pairs || 0).toLocaleString()}쌍</td>
-            <td><strong>${(pc.c2_candidates || 0).toLocaleString()}쌍</strong> (${((bench.c2_reduction || 0) * 100).toFixed(1)}% 절감)</td>
+            <td><strong>${(pc.c2_candidates || 0).toLocaleString()}쌍</strong> (비빈발 ${((bench.c2_reduction || 0) * 100).toFixed(1)}% 제외)</td>
             <td>${(pc.l2_frequent_pairs || 0).toLocaleString()}쌍</td>
             <td>${pc.seconds || "-"}초</td>
           </tr>
         </tbody>
       </table>
 
-      <h3>2. 주요 발굴 k=2 복합 화재 위험 쌍 (상위 12개)</h3>
+      <p class="muted-note">${collisionNote}</p>
+
+      <h3>2. 규칙 검정 (향상도 + 본페로니)</h3>
       <table class="bench-table">
         <thead>
-          <tr><th>#</th><th>k=2 조건 쌍</th><th>위험 배수(Lift)</th><th>주요 발화요인</th><th>주요 연소확대물</th></tr>
+          <tr><th>PCY 후보 쌍</th><th>향상도 ${sig.min_lift ?? 1.15} 미만</th><th>본페로니 탈락</th><th>유의한 쌍</th><th>지도에 쓰는 규칙</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>${sig.n_candidates ?? "-"}개</td>
+            <td>${rej.lift ?? "-"}개</td>
+            <td>${rej.bonferroni ?? "-"}개</td>
+            <td>${sig.n_significant ?? "-"}개</td>
+            <td><strong>${meta.rule_count}개</strong></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="muted-note">전체 평균: 대형 재산피해 ${pct(meta.base_rate_property)}, 인명피해 ${pct(meta.base_rate_casualty)}. 향상도 2는 평균의 2배라는 뜻입니다.</p>
+
+      <h3>3. 주요 발굴 k=2 복합 화재 위험 쌍 (상위 12개)</h3>
+      <table class="bench-table">
+        <thead>
+          <tr><th>#</th><th>k=2 조건 쌍</th><th>향상도 (결과, 피해 비율)</th><th>주요 발화요인</th><th>주요 연소확대물</th></tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
