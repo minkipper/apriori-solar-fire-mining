@@ -381,18 +381,20 @@ def is_valid_composite_rule(items: tuple[str, ...]) -> bool:
     return has_building_attr
 
 
-def mine_rules() -> None:
-    nfds_path = resolve_nfds_path()
-    print(f"[1/4] 소방청 데이터 로딩 중: {nfds_path}")
+def fire_year(row: dict[str, str]) -> int | None:
+    dt = parse_dt(col(row, "RCPT_DT", "접수일시"))
+    return dt.year if dt else None
 
-    all_props: list[float] = []
+
+def load_records(nfds_path: Path) -> tuple[list[tuple[int | None, float]], list[dict[str, Any]]]:
+    """전체 화재의 (연도, 재산피해)와 건축물 화재 장바구니 기록을 읽는다."""
+    all_fires: list[tuple[int | None, float]] = []
     building_records: list[dict[str, Any]] = []
-    n_total_fires = 0
 
     for row in iter_nfds_rows(nfds_path):
-        n_total_fires += 1
+        year = fire_year(row)
         prop_val = to_float(col(row, "PRPT_DAM_AMT", "재산피해소계(천원)")) or 0.0
-        all_props.append(prop_val)
+        all_fires.append((year, prop_val))
 
         place_l = col(row, "FCLT_PLC_LCLSF_NM", "장소대분류")
         place_m = col(row, "FCLT_PLC_MCLSF_NM", "장소중분류")
@@ -408,6 +410,7 @@ def mine_rules() -> None:
         spread = col(row, "CMBS_EXPOBJ_LCLSF_NM", "연소확대물대분류")
         building_records.append(
             {
+                "year": year,
                 "basket": basket,
                 "prop": prop_val,
                 "cas": cas_val,
@@ -416,17 +419,33 @@ def mine_rules() -> None:
                 "spread": "" if spread in SKIP_VALUES else spread,
             }
         )
+    return all_fires, building_records
 
-    all_props.sort()
-    p95_prop = all_props[int(len(all_props) * 0.95)] if all_props else 0.0
+
+def p95_threshold(props: list[float]) -> float:
+    """대형 재산피해 기준: 전체 화재(차량·임야 포함) 재산피해의 95백분위수."""
+    ordered = sorted(props)
+    return ordered[int(len(ordered) * 0.95)] if ordered else 0.0
+
+
+def derive_rules(
+    building_records: list[dict[str, Any]],
+    p95_prop: float,
+    verbose: bool = True,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """건축물 화재 기록에서 PCY(k=2) 후보 -> 향상도·본페로니 검정 -> 지도용 규칙을 만든다.
+
+    mine_rules()(전체 기간)와 validate_rules.py(학습 기간만)가 같은 절차를 쓰도록 분리했다.
+    """
+    log = print if verbose else (lambda *args, **kwargs: None)
     n_building = len(building_records)
     flags_prop = [r["prop"] >= p95_prop and p95_prop > 0 for r in building_records]
     flags_cas = [r["cas"] > 0 for r in building_records]
     n_heavy_prop = sum(flags_prop)
     n_heavy_cas = sum(flags_cas)
 
-    print(
-        f"      전체 {n_total_fires:,}건 중 건축물 화재 {n_building:,}건 "
+    log(
+        f"      건축물 화재 {n_building:,}건 "
         f"(대형 재산피해 >= {p95_prop:,.0f}천원: {n_heavy_prop:,}건, 인명피해: {n_heavy_cas:,}건)"
     )
 
@@ -441,17 +460,17 @@ def mine_rules() -> None:
     ]
 
     # [2/4] PCY 단독 (k=2) 실행 및 비트맵 가지치기 지표 기록 (전체 건축물 화재, min_support=1.0%)
-    print("[2/4] PCY 단독 알고리즘 (k=2) 실행 ...")
+    log("[2/4] PCY 단독 알고리즘 (k=2) 실행 ...")
     bench_min_count = max(2, int(n_building * 0.01))
     _, stats_p = pcy(encoded_baskets, bench_min_count, n_buckets=32_771)
-    print(
+    log(
         f"      L1={stats_p['l1_frequent_items']}개 -> 전체 쌍 {stats_p['naive_c2_pairs']:,} vs "
         f"PCY 비트맵 후 C2={stats_p['c2_candidates']:,} "
         f"(절감 {stats_p['c2_reduction']:.1%}), L2={stats_p['l2_frequent_pairs']:,}쌍"
     )
 
     # [3/4] 전체 및 용도별 PCY k=2 마이닝으로 후보 쌍 수집
-    print("[3/4] 전체 및 용도별 k=2 복합 위험 쌍 PCY 마이닝 ...")
+    log("[3/4] 전체 및 용도별 k=2 복합 위험 쌍 PCY 마이닝 ...")
     candidate_itemsets: set[tuple[int, ...]] = set()
 
     heavy_prop_baskets = [b for b, f in zip(encoded_baskets, flags_prop) if f]
@@ -483,7 +502,7 @@ def mine_rules() -> None:
         for s in candidate_itemsets
         if is_valid_composite_rule(tuple(vocab[i] for i in s))
     }
-    print(f"      유효 k=2 후보 쌍 {len(valid_cands):,}개 통계 검증 중 ...")
+    log(f"      유효 k=2 후보 쌍 {len(valid_cands):,}개 통계 검증 중 ...")
 
     # 전체 건축물 화재 기준 정밀 통계(재산/인명 건수, 향상도, 주요 발화요인/연소확대물) 산출
     relevant_ids = {i for s in valid_cands for i in s}
@@ -604,39 +623,65 @@ def mine_rules() -> None:
         key=lambda r: (-r["max_lift"], -max(r["count_prop"], r["count_cas"])),
     )
 
+    info = {
+        "n_building_fires": n_building,
+        "n_heavy_property": n_heavy_prop,
+        "n_casualty": n_heavy_cas,
+        "vocab_size": len(vocab),
+        "base_rate_property": round(n_heavy_prop / n_building, 4),
+        "base_rate_casualty": round(n_heavy_cas / n_building, 4),
+        "significance": {
+            "method": "단측 이항 검정 + 본페로니 보정",
+            "alpha": BONFERRONI_ALPHA,
+            "n_tests": n_tests,
+            "alpha_per_test": float(f"{alpha_per_test:.3g}"),
+            "min_lift": MIN_LIFT,
+            "n_candidates": len(valid_cands),
+            "rejected": rejected,
+            "n_significant": len(scored_rules),
+        },
+        "benchmark": {
+            "min_support": 0.01,
+            "min_count": bench_min_count,
+            "n_buckets": stats_p["n_buckets"],
+            "naive_c2_pairs": stats_p["naive_c2_pairs"],
+            "c2_reduction": stats_p["c2_reduction"],
+            "pcy": stats_p,
+        },
+    }
+    log(
+        f"      본페로니: 검정 {n_tests}회, 쌍별 유의수준 {alpha_per_test:.2g} -> "
+        f"유의 {len(scored_rules)}개 (탈락: 지지도 {rejected['support']}, 향상도 {rejected['lift']}, 본페로니 {rejected['bonferroni']})"
+    )
+    return final_rules, info
+
+
+def mine_rules() -> None:
+    nfds_path = resolve_nfds_path()
+    print(f"[1/4] 소방청 데이터 로딩 중: {nfds_path}")
+    all_fires, building_records = load_records(nfds_path)
+    n_total_fires = len(all_fires)
+    p95_prop = p95_threshold([p for _, p in all_fires])
+    print(f"      전체 화재 {n_total_fires:,}건 로딩")
+    final_rules, info = derive_rules(building_records, p95_prop)
+
     output = {
         "metadata": {
             "algorithm": "PCY",
             "max_k": 2,
             "source_dataset": nfds_path.name,
             "n_total_fires": n_total_fires,
-            "n_building_fires": n_building,
+            "n_building_fires": info["n_building_fires"],
             "p95_property_damage_krw": round(p95_prop),
-            "n_heavy_property": n_heavy_prop,
-            "n_casualty": n_heavy_cas,
-            "vocab_size": len(vocab),
+            "n_heavy_property": info["n_heavy_property"],
+            "n_casualty": info["n_casualty"],
+            "vocab_size": info["vocab_size"],
             "rule_metric": "lift",
             "rule_metric_note": "향상도 = P(결과 | 두 조건) / P(결과). 1이면 무관, 2면 기본 비율의 2배",
-            "base_rate_property": round(n_heavy_prop / n_building, 4),
-            "base_rate_casualty": round(n_heavy_cas / n_building, 4),
-            "significance": {
-                "method": "단측 이항 검정 + 본페로니 보정",
-                "alpha": BONFERRONI_ALPHA,
-                "n_tests": n_tests,
-                "alpha_per_test": float(f"{alpha_per_test:.3g}"),
-                "min_lift": MIN_LIFT,
-                "n_candidates": len(valid_cands),
-                "rejected": rejected,
-                "n_significant": len(scored_rules),
-            },
-            "benchmark": {
-                "min_support": 0.01,
-                "min_count": bench_min_count,
-                "n_buckets": stats_p["n_buckets"],
-                "naive_c2_pairs": stats_p["naive_c2_pairs"],
-                "c2_reduction": stats_p["c2_reduction"],
-                "pcy": stats_p,
-            },
+            "base_rate_property": info["base_rate_property"],
+            "base_rate_casualty": info["base_rate_casualty"],
+            "significance": info["significance"],
+            "benchmark": info["benchmark"],
             "rule_count": len(final_rules),
         },
         "rules": final_rules,
@@ -646,10 +691,6 @@ def mine_rules() -> None:
     RULES_OUT.write_text(
         json.dumps(output, ensure_ascii=False, indent=2),
         encoding="utf-8",
-    )
-    print(
-        f"      본페로니: 검정 {n_tests}회, 쌍별 유의수준 {alpha_per_test:.2g} -> "
-        f"유의 {len(scored_rules)}개 (탈락: 지지도 {rejected['support']}, 향상도 {rejected['lift']}, 본페로니 {rejected['bonferroni']})"
     )
     print(f"[4/4] 저장 완료: {RULES_OUT} (최종 규칙 {len(final_rules)}개)")
 

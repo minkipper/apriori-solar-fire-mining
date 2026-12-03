@@ -653,6 +653,41 @@
     }
   }
 
+  function renderValidationSection() {
+    const v = state.validation;
+    if (!v || !v.targets) {
+      return `<h3>4. 시간 분할 검증</h3><p class="muted-note">검증 결과가 없습니다. <code>python scripts/validate_rules.py</code>를 실행하세요.</p>`;
+    }
+    const auc = (x) => (Number.isFinite(x) ? x.toFixed(3) : "-");
+    const rows = Object.values(v.targets)
+      .map(
+        (t) => `
+        <tr>
+          <td><strong>${t.name}</strong><br/><span class="muted-note">평균 ${pct(t.base_rate_test)}</span></td>
+          <td>${auc(t.pcy.auc)}<br/><span class="muted-note">상위 10% 중 ${pct(t.pcy.top10_hit_rate)}</span></td>
+          <td>${auc(t.pcy_target_only?.auc)}<br/><span class="muted-note">상위 10% 중 ${pct(t.pcy_target_only?.top10_hit_rate)}</span></td>
+          <td>${auc(t.tree.auc)}<br/><span class="muted-note">상위 10% 중 ${pct(t.tree.top10_hit_rate)}</span></td>
+        </tr>`
+      )
+      .join("");
+    const prop = v.targets.property;
+    const leaf = prop?.tree?.top_leaves?.[0];
+    const leafHtml = leaf
+      ? `<p class="muted-note">결정 트리가 찾은 가장 위험한 조합(대형 재산피해): <strong>${leaf.conditions.map((c) => c.replace("NOT ", "≠ ")).join(" · ")}</strong> — 학습 ${leaf.n_train.toLocaleString()}건 중 ${pct(leaf.rate_train)}, 시험 ${leaf.n_test.toLocaleString()}건 중 ${pct(leaf.rate_test)}</p>`
+      : "";
+    return `
+      <h3>4. 시간 분할 검증 (${v.train_years[0]}-${v.train_years[v.train_years.length - 1]} 학습 → ${v.test_years[0]}-${v.test_years[v.test_years.length - 1]} 시험)</h3>
+      <table class="bench-table">
+        <thead>
+          <tr><th>결과 (시험 ${v.n_test.toLocaleString()}건)</th><th>지도 PCY 점수 AUC</th><th>PCY 결과별 점수 AUC</th><th>결정 트리 AUC</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <p class="muted-note">AUC 0.5는 무작위, 1.0은 완벽입니다. 앞 4년 화재만으로 규칙(${v.rule_count_train}개)과 결정 트리(깊이 ${prop?.tree?.max_depth ?? "-"})를 만들고 뒤 2년 화재에 적용했습니다. 물리·공간 40점과 기상 보정은 화재 기록에 값이 없어 검증에서 빠졌습니다.</p>
+      ${leafHtml}
+    `;
+  }
+
   function renderPcyReportModal() {
     if (!state.pcyData) {
       el.pcyModalBody.innerHTML = "<p class='muted-note'>PCY 규칙 데이터를 불러오지 못했습니다.</p>";
@@ -742,6 +777,7 @@
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
+      ${renderValidationSection()}
     `;
   }
 
@@ -974,6 +1010,14 @@
           state.pcyData = pResp.ok ? await pResp.json() : null;
         } catch {
           state.pcyData = null;
+        }
+      })(),
+      (async () => {
+        try {
+          const vResp = await fetch("data/validation_report.json");
+          state.validation = vResp.ok ? await vResp.json() : null;
+        } catch {
+          state.validation = null;
         }
       })(),
       fetchLiveWeatherForCenter(true),

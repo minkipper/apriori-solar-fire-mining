@@ -1,0 +1,194 @@
+{
+  "method": "시간 분할 검증: 앞 4년으로 규칙·트리를 만들고 뒤 2년 화재에서 대형 피해를 얼마나 맞히는지 측정",
+  "train_years": [
+    2020,
+    2021,
+    2022,
+    2023
+  ],
+  "test_years": [
+    2024,
+    2025
+  ],
+  "n_train": 101220,
+  "n_test": 49673,
+  "p95_property_damage_krw_train": 35492,
+  "rule_count_train": 123,
+  "pcy_score": "app.js evaluateBuilding의 PCY 부분(0-60점)과 같은 공식",
+  "excluded": "물리·공간 40점과 기상 보정은 화재 기록에 값이 없어 검증하지 못함",
+  "metrics_note": "AUC 0.5는 무작위, 1.0은 완벽. 상위 10% 적중률은 점수 상위 10% 화재 중 실제 대형 피해 비율",
+  "targets": {
+    "property": {
+      "name": "대형 재산피해",
+      "n_test_positive": 3793,
+      "base_rate_test": 0.0764,
+      "pcy": {
+        "auc": 0.7338,
+        "top10_hit_rate": 0.2593,
+        "top10_lift": 3.4,
+        "matched_share": 0.6821
+      },
+      "pcy_target_only": {
+        "auc": 0.7375,
+        "top10_hit_rate": 0.2593,
+        "top10_lift": 3.4
+      },
+      "tree": {
+        "auc": 0.7351,
+        "top10_hit_rate": 0.2655,
+        "top10_lift": 3.48,
+        "max_depth": 4,
+        "min_leaf": 300,
+        "n_nodes": 31,
+        "top_leaves": [
+          {
+            "conditions": [
+              "장소대:산업시설",
+              "구조(기둥벽):철골조",
+              "NOT 시간대:주간(06-18)",
+              "NOT 출동도착:7분미만"
+            ],
+            "n_train": 1892,
+            "rate_train": 0.4027,
+            "n_test": 940,
+            "rate_test": 0.4191
+          },
+          {
+            "conditions": [
+              "장소대:산업시설",
+              "NOT 구조(기둥벽):철골조",
+              "시간대:심야(00-06)",
+              "구조(지붕):샌드위치패널"
+            ],
+            "n_train": 367,
+            "rate_train": 0.2861,
+            "n_test": 111,
+            "rate_test": 0.3063
+          },
+          {
+            "conditions": [
+              "장소대:산업시설",
+              "구조(기둥벽):철골조",
+              "NOT 시간대:주간(06-18)",
+              "출동도착:7분미만"
+            ],
+            "n_train": 1299,
+            "rate_train": 0.2525,
+            "n_test": 596,
+            "rate_test": 0.2701
+          },
+          {
+            "conditions": [
+              "장소대:산업시설",
+              "구조(기둥벽):철골조",
+              "시간대:주간(06-18)",
+              "NOT 출동도착:7분미만"
+            ],
+            "n_train": 2819,
+            "rate_train": 0.2206,
+            "n_test": 1409,
+            "rate_test": 0.252
+          },
+          {
+            "conditions": [
+              "NOT 장소대:산업시설",
+              "구조(기둥벽):철골조",
+              "NOT 출동도착:7분미만",
+              "NOT 시간대:주간(06-18)"
+            ],
+            "n_train": 780,
+            "rate_train": 0.2167,
+            "n_test": 415,
+            "rate_test": 0.2723
+          }
+        ]
+      }
+    },
+    "casualty": {
+      "name": "인명피해",
+      "n_test_positive": 2864,
+      "base_rate_test": 0.0577,
+      "pcy": {
+        "auc": 0.5429,
+        "top10_hit_rate": 0.0553,
+        "top10_lift": 0.96,
+        "matched_share": 0.6821
+      },
+      "pcy_target_only": {
+        "auc": 0.605,
+        "top10_hit_rate": 0.1087,
+        "top10_lift": 1.88
+      },
+      "tree": {
+        "auc": 0.6139,
+        "top10_hit_rate": 0.1077,
+        "top10_lift": 1.87,
+        "max_depth": 4,
+        "min_leaf": 300,
+        "n_nodes": 31,
+        "top_leaves": [
+          {
+            "conditions": [
+              "장소대:주거",
+              "시간대:심야(00-06)",
+              "NOT 계절:여름",
+              "구조(기둥벽):벽돌조"
+            ],
+            "n_train": 699,
+            "rate_train": 0.1488,
+            "n_test": 257,
+            "rate_test": 0.1673
+          },
+          {
+            "conditions": [
+              "장소대:주거",
+              "시간대:심야(00-06)",
+              "NOT 계절:여름",
+              "NOT 구조(기둥벽):벽돌조"
+            ],
+            "n_train": 4099,
+            "rate_train": 0.1173,
+            "n_test": 2081,
+            "rate_test": 0.1221
+          },
+          {
+            "conditions": [
+              "장소대:주거",
+              "시간대:심야(00-06)",
+              "계절:여름",
+              "NOT 장소중:단독주택"
+            ],
+            "n_train": 790,
+            "rate_train": 0.1101,
+            "n_test": 369,
+            "rate_test": 0.1247
+          },
+          {
+            "conditions": [
+              "장소대:주거",
+              "시간대:심야(00-06)",
+              "계절:여름",
+              "장소중:단독주택"
+            ],
+            "n_train": 682,
+            "rate_train": 0.088,
+            "n_test": 293,
+            "rate_test": 0.1058
+          },
+          {
+            "conditions": [
+              "장소대:주거",
+              "NOT 시간대:심야(00-06)",
+              "NOT 계절:여름",
+              "계절:겨울"
+            ],
+            "n_train": 10321,
+            "rate_train": 0.0794,
+            "n_test": 5089,
+            "rate_test": 0.0817
+          }
+        ]
+      }
+    }
+  }
+}
