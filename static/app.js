@@ -529,7 +529,7 @@
         state.layerById.set(p.id, layer);
 
         const ev = evaluateBuilding(p);
-        const pcyStr = ev.maxLift > 1.0 ? ` · PCY ${ev.maxLift.toFixed(1)}배` : "";
+        const pcyStr = ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "";
         const poiTip = p.fire_poi_count > 0 ? `<br/>🔥 화기업소 ${p.fire_poi_count}곳 (${(p.fire_poi_types || []).slice(0, 2).join(", ")})` : "";
         const tip = `<strong>${p.name || "건물"}</strong><br/>위험도 ${ev.dynamicScore}점 (${ev.dynamicGrade})${pcyStr}<br/>${p.usage || "-"} · ${p.floors || "-"}층 · ${p.built_year || "-"}년${poiTip}`;
         layer.bindTooltip(tip, { sticky: true, direction: "top", className: "bldg-tooltip", offset: [0, -6] });
@@ -550,7 +550,7 @@
       const p = feature.properties;
       layer.setStyle(styleBuilding(feature, false));
       const ev = evaluateBuilding(p);
-      const pcyStr = ev.maxLift > 1.0 ? ` · PCY ${ev.maxLift.toFixed(1)}배` : "";
+      const pcyStr = ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "";
       const poiTip = p.fire_poi_count > 0 ? `<br/>🔥 화기업소 ${p.fire_poi_count}곳 (${(p.fire_poi_types || []).slice(0, 2).join(", ")})` : "";
       layer.setTooltipContent(
         `<strong>${p.name || "건물"}</strong><br/>위험도 ${ev.dynamicScore}점 (${ev.dynamicGrade})${pcyStr}<br/>${p.usage || "-"} · ${p.floors || "-"}층 · ${p.built_year || "-"}년${poiTip}`
