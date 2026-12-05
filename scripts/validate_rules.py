@@ -20,6 +20,14 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mine_pcy_rules as miner  # noqa: E402
+from decision_tree import (  # noqa: E402
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MIN_LEAF,
+    fit_tree,
+    leaf_paths,
+    predict,
+    tree_size,
+)
 
 TRAIN_YEARS = (2020, 2021, 2022, 2023)
 TEST_YEARS = (2024, 2025)
@@ -30,9 +38,9 @@ PCY_TOP_POINTS = 45.0
 MULTI_RULE_WEIGHT = 2.5
 MULTI_RULE_CAP = 12.0
 
-# 결정 트리 설정 (과적합을 막기 위해 얕게, 잎에 최소 300건)
-TREE_MAX_DEPTH = 4
-TREE_MIN_LEAF = 300
+# 결정 트리 설정 (과적합을 막기 위해 얕게, 잎에 최소 300건). 지도용 트리(train_casualty_tree.py)와 같은 값
+TREE_MAX_DEPTH = DEFAULT_MAX_DEPTH
+TREE_MIN_LEAF = DEFAULT_MIN_LEAF
 
 
 # ───────────────────── 평가 지표 ─────────────────────
@@ -102,77 +110,6 @@ def pcy_points(basket: set[str], rules: list[dict[str, Any]], coef: float, key: 
     extra = sum(math.log2(r[key]) for r in matched[1:4] if r[key] > 1.0)
     pts = math.log2(top) * coef + min(MULTI_RULE_CAP, extra * MULTI_RULE_WEIGHT)
     return float(max(0, min(60, round(pts))))
-
-
-# ───────────────────── 결정 트리 (CART, 비트셋으로 구현) ─────────────────────
-def gini(pos: int, n: int) -> float:
-    if n == 0:
-        return 0.0
-    p = pos / n
-    return 2.0 * p * (1.0 - p)
-
-
-class Node:
-    __slots__ = ("feature", "yes", "no", "n", "pos")
-
-    def __init__(self, n: int, pos: int) -> None:
-        self.feature: int | None = None
-        self.yes: Node | None = None
-        self.no: Node | None = None
-        self.n = n
-        self.pos = pos
-
-    @property
-    def rate(self) -> float:
-        return self.pos / self.n if self.n else 0.0
-
-
-def fit_tree(feature_bits: list[int], label_bits: int, all_bits: int, depth: int = 0) -> Node:
-    """각 품목을 '있다/없다'로 나누는 이진 분할만 쓰는 CART. 행 집합은 정수 비트셋으로 표현한다."""
-    n = all_bits.bit_count()
-    pos = (all_bits & label_bits).bit_count()
-    node = Node(n, pos)
-    if depth >= TREE_MAX_DEPTH or pos == 0 or pos == n:
-        return node
-
-    parent_impurity = gini(pos, n)
-    best = (0.0, -1, 0, 0)
-    for f, bits in enumerate(feature_bits):
-        yes_bits = all_bits & bits
-        n_yes = yes_bits.bit_count()
-        n_no = n - n_yes
-        if n_yes < TREE_MIN_LEAF or n_no < TREE_MIN_LEAF:
-            continue
-        pos_yes = (yes_bits & label_bits).bit_count()
-        pos_no = pos - pos_yes
-        child = (n_yes * gini(pos_yes, n_yes) + n_no * gini(pos_no, n_no)) / n
-        gain = parent_impurity - child
-        if gain > best[0]:
-            best = (gain, f, yes_bits, all_bits & ~bits)
-    if best[1] < 0 or best[0] <= 1e-7:
-        return node
-
-    node.feature = best[1]
-    node.yes = fit_tree(feature_bits, label_bits, best[2], depth + 1)
-    node.no = fit_tree(feature_bits, label_bits, best[3], depth + 1)
-    return node
-
-
-def predict(node: Node, basket: set[str], vocab: list[str]) -> float:
-    while node.feature is not None:
-        node = node.yes if vocab[node.feature] in basket else node.no  # type: ignore[assignment]
-    return node.rate
-
-
-def leaf_paths(node: Node, vocab: list[str], path: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], Node]]:
-    if node.feature is None:
-        return [(path, node)]
-    item = vocab[node.feature]
-    return leaf_paths(node.yes, vocab, path + (item,)) + leaf_paths(node.no, vocab, path + (f"NOT {item}",))  # type: ignore[arg-type]
-
-
-def tree_size(node: Node) -> int:
-    return 1 if node.feature is None else 1 + tree_size(node.yes) + tree_size(node.no)  # type: ignore[arg-type]
 
 
 # ───────────────────── 실행 ─────────────────────

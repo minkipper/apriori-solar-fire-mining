@@ -93,6 +93,7 @@
     <div class="control-pill" role="group" aria-label="색상 기준">
       <button class="pill-btn active" data-color="risk" type="button">위험도</button>
       <button class="pill-btn" data-color="pcy" type="button">PCY향상도</button>
+      <button class="pill-btn" data-color="casualty" type="button">인명피해</button>
       <button class="pill-btn" data-color="usage" type="button">용도</button>
       <button class="pill-btn" data-color="structure" type="button">구조</button>
       <button class="pill-btn" data-color="age" type="button">연식</button>
@@ -129,6 +130,11 @@
     </div>
 
     <div id="ic-split" class="ic-split">물리·공간 0점 + PCY +0점</div>
+
+    <div class="ic-section">
+      <h3>피해 종류별 위험</h3>
+      <div id="ic-harm" class="harm-grid"></div>
+    </div>
 
     <div id="ic-poi-section" class="ic-section hidden">
       <h3>🔥 입점 화기 취급 업소 (브이월드 POI)</h3>

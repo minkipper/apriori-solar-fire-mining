@@ -60,6 +60,8 @@
     selectedId: null,
     layerById: new Map(),
     pcyCache: new Map(),
+    casualtyTree: null,
+    casualtyCache: new Map(),
     viewportCache: new Map(),
   };
 
@@ -90,6 +92,7 @@
     icScoreBox: document.getElementById("ic-score-box"),
     icScore: document.getElementById("ic-score"),
     icSplit: document.getElementById("ic-split"),
+    icHarm: document.getElementById("ic-harm"),
     icPoiSection: document.getElementById("ic-poi-section"),
     icPoiBox: document.getElementById("ic-poi-box"),
     icPcyRules: document.getElementById("ic-pcy-rules"),
@@ -171,15 +174,22 @@
     ];
   }
 
-  function matchBuildingPcy(props) {
-    const rules = state.pcyData?.rules;
-    if (!rules || rules.length === 0) return [];
-
+  // 건물 장바구니 = 건물에서 알 수 있는 품목(용도·구조·층수·출동거리) + 지금 조건(시간대·계절·습도).
+  // PCY 규칙 매칭과 인명피해 결정 트리가 같은 장바구니를 쓴다.
+  function getBuildingBasket(props) {
     const staticItems = Array.isArray(props.static_basket) && props.static_basket.length > 0
       ? props.static_basket
       : synthesizeFallbackBasket(props);
     const humItem = getHumidityBasketItem();
-    const cacheKey = `${staticItems.join("|")}#${state.timeItem}#${state.seasonItem}#${humItem}`;
+    const key = `${staticItems.join("|")}#${state.timeItem}#${state.seasonItem}#${humItem}`;
+    return { key, staticItems, humItem };
+  }
+
+  function matchBuildingPcy(props) {
+    const rules = state.pcyData?.rules;
+    if (!rules || rules.length === 0) return [];
+
+    const { key: cacheKey, staticItems, humItem } = getBuildingBasket(props);
 
     if (state.pcyCache.has(cacheKey)) {
       return state.pcyCache.get(cacheKey);
@@ -201,6 +211,27 @@
     matched.sort((a, b) => b.max_lift - a.max_lift || b.total_fires - a.total_fires);
     state.pcyCache.set(cacheKey, matched);
     return matched;
+  }
+
+  // 인명피해 결정 트리(data/casualty_tree.json): 장바구니를 들고 뿌리에서 잎까지 내려가
+  // 그 잎에 모인 과거 화재의 인명피해 비율을 읽는다. lift = 잎 비율 / 전체 평균 비율.
+  function predictCasualty(props) {
+    const model = state.casualtyTree;
+    if (!model || !model.tree) return null;
+    const { key, staticItems, humItem } = getBuildingBasket(props);
+    if (state.casualtyCache.has(key)) return state.casualtyCache.get(key);
+
+    const basketSet = new Set([...staticItems, state.timeItem, state.seasonItem, humItem]);
+    let node = model.tree;
+    const path = [];
+    while (node.item) {
+      const has = basketSet.has(node.item);
+      path.push(has ? node.item : `≠ ${node.item}`);
+      node = has ? node.yes : node.no;
+    }
+    const res = { rate: node.rate, lift: node.lift, n: node.n, pos: node.pos, path };
+    state.casualtyCache.set(key, res);
+    return res;
   }
 
   function computeWeatherDelta(props) {
@@ -271,7 +302,15 @@
     const weatherDelta = computeWeatherDelta(props);
     const dynamicScore = clamp(spatialBase + pcyBonus + weatherDelta, 0, 100);
     const dynamicGrade = gradeFromScore(dynamicScore);
-    return { dynamicScore, dynamicGrade, spatialBase, pcyBonus, weatherDelta, maxLift, matchedRules };
+    // 피해 종류별 위험 (종합 점수와 별도 표시): 재산피해는 PCY 규칙의 재산피해 향상도, 인명피해는 결정 트리
+    const propRules = matchedRules.filter((r) => Number(r.lift_prop) > 1.0)
+      .sort((a, b) => b.lift_prop - a.lift_prop || b.total_fires - a.total_fires);
+    const propLift = propRules.length > 0 ? propRules[0].lift_prop : 1.0;
+    const casualty = predictCasualty(props);
+    return {
+      dynamicScore, dynamicGrade, spatialBase, pcyBonus, weatherDelta, maxLift, matchedRules,
+      propLift, propRule: propRules[0] || null, casualty,
+    };
   }
 
   function pcyLiftColor(lift) {
@@ -279,6 +318,16 @@
     if (lift >= 3.0) return "#f97316";
     if (lift >= 2.0) return "#eab308";
     if (lift > 1.0) return "#38bdf8";
+    return "#22c55e";
+  }
+
+  // 인명피해 위험: 결정 트리 잎의 비율이 전체 평균의 몇 배인지
+  function casualtyColor(lift) {
+    const v = Number(lift || 0);
+    if (v >= 2.5) return "#ef4444";
+    if (v >= 1.8) return "#f97316";
+    if (v >= 1.2) return "#eab308";
+    if (v >= 0.9) return "#38bdf8";
     return "#22c55e";
   }
 
@@ -317,6 +366,7 @@
     else if (state.colorMode === "structure") fillColor = STRUCTURE_COLORS[props.structure] || "#94a3b8";
     else if (state.colorMode === "age") fillColor = ageColor(Number(props.age || 0));
     else if (state.colorMode === "spread") fillColor = spreadColor(props.spread_pct);
+    else if (state.colorMode === "casualty") fillColor = casualtyColor(evalRes.casualty?.lift);
 
     const selected = state.selectedId === props.id;
     if (highlight || selected) {
@@ -339,6 +389,9 @@
     } else if (state.colorMode === "spread") {
       const sp = Number(props.spread_pct || 0);
       fillOpacity = sp >= 90 ? 0.85 : sp >= 70 ? 0.66 : 0.42;
+    } else if (state.colorMode === "casualty") {
+      const cl = Number(evalRes.casualty?.lift || 0);
+      fillOpacity = cl >= 1.8 ? 0.85 : cl >= 1.2 ? 0.66 : 0.42;
     }
 
     const zoomedIn = map.getZoom() >= 16;
@@ -386,6 +439,25 @@
     el.statusText.textContent = `현재 화면 ${total.toLocaleString()}동 (${secLabel}) · 평균 ${avg}점 · 위험·경고 ${high.toLocaleString()}동${poiPart}`;
   }
 
+  function renderHarmBoxes(propLift, propRule, casualty) {
+    const propBox = propRule
+      ? `<div class="harm-value" style="color:${pcyLiftColor(propLift)}">평균의 ${propLift.toFixed(1)}배</div>
+         <div class="harm-note">PCY 규칙 <strong>${propRule.items.join(" + ")}</strong><br/>${propRule.total_fires.toLocaleString()}건 중 ${pct(propRule.confidence_prop)} (평균 ${pct(baseRate("property"))})</div>`
+      : `<div class="harm-value" style="color:#16a34a">평균 수준</div>
+         <div class="harm-note">재산피해 쪽으로 유의한 PCY 규칙이 없음 (평균 ${pct(baseRate("property"))})</div>`;
+    let casBox;
+    if (!casualty) {
+      casBox = `<div class="harm-value" style="color:#64748b">-</div><div class="harm-note">인명피해 트리를 불러오지 못했습니다</div>`;
+    } else {
+      const base = state.casualtyTree?.base_rate;
+      casBox = `<div class="harm-value" style="color:${casualtyColor(casualty.lift)}">평균의 ${Number(casualty.lift).toFixed(1)}배</div>
+         <div class="harm-note">결정 트리 <strong>${casualty.path.join(" · ")}</strong><br/>${casualty.n.toLocaleString()}건 중 ${pct(casualty.rate)} (평균 ${pct(base)})</div>`;
+    }
+    return `
+      <div class="harm-box"><span class="harm-label">대형 재산피해 · PCY 규칙</span>${propBox}</div>
+      <div class="harm-box"><span class="harm-label">인명피해 · 결정 트리</span>${casBox}</div>`;
+  }
+
   function showInfoCard(feature) {
     const p = feature.properties;
     const prevId = state.selectedId;
@@ -407,6 +479,9 @@
       pcyBonus,
       weatherDelta,
       matchedRules,
+      propLift,
+      propRule,
+      casualty,
     } = evaluateBuilding(p);
     const gradeColor = GRADE_COLORS[dynamicGrade] || "#64748b";
 
@@ -423,6 +498,8 @@
     const poiScore = Number(p.score_poi || p.fire_poi_score || 0);
     const poiPart = poiScore > 0 ? ` (화기업소 +${poiScore}점)` : "";
     el.icSplit.textContent = `PCY(k=2) ${pcyBonus}/60 + 물리·공간 ${spatialBase}/40${poiPart}${wText}`;
+
+    el.icHarm.innerHTML = renderHarmBoxes(propLift, propRule, casualty);
 
     const poiCnt = Number(p.fire_poi_count || 0);
     if (poiCnt > 0) {
@@ -529,7 +606,7 @@
         state.layerById.set(p.id, layer);
 
         const ev = evaluateBuilding(p);
-        const pcyStr = ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "";
+        const pcyStr = (ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "") + (ev.casualty ? ` · 인명 ${Number(ev.casualty.lift).toFixed(1)}배` : "");
         const poiTip = p.fire_poi_count > 0 ? `<br/>🔥 화기업소 ${p.fire_poi_count}곳 (${(p.fire_poi_types || []).slice(0, 2).join(", ")})` : "";
         const tip = `<strong>${p.name || "건물"}</strong><br/>위험도 ${ev.dynamicScore}점 (${ev.dynamicGrade})${pcyStr}<br/>${p.usage || "-"} · ${p.floors || "-"}층 · ${p.built_year || "-"}년${poiTip}`;
         layer.bindTooltip(tip, { sticky: true, direction: "top", className: "bldg-tooltip", offset: [0, -6] });
@@ -550,7 +627,7 @@
       const p = feature.properties;
       layer.setStyle(styleBuilding(feature, false));
       const ev = evaluateBuilding(p);
-      const pcyStr = ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "";
+      const pcyStr = (ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "") + (ev.casualty ? ` · 인명 ${Number(ev.casualty.lift).toFixed(1)}배` : "");
       const poiTip = p.fire_poi_count > 0 ? `<br/>🔥 화기업소 ${p.fire_poi_count}곳 (${(p.fire_poi_types || []).slice(0, 2).join(", ")})` : "";
       layer.setTooltipContent(
         `<strong>${p.name || "건물"}</strong><br/>위험도 ${ev.dynamicScore}점 (${ev.dynamicGrade})${pcyStr}<br/>${p.usage || "-"} · ${p.floors || "-"}층 · ${p.built_year || "-"}년${poiTip}`
@@ -697,6 +774,11 @@
     const leafHtml = leaf
       ? `<p class="muted-note">결정 트리가 찾은 가장 위험한 조합(대형 재산피해): <strong>${leaf.conditions.map((c) => c.replace("NOT ", "≠ ")).join(" · ")}</strong> — 학습 ${leaf.n_train.toLocaleString()}건 중 ${pct(leaf.rate_train)}, 시험 ${leaf.n_test.toLocaleString()}건 중 ${pct(leaf.rate_test)}</p>`
       : "";
+    const ct = state.casualtyTree;
+    const cLeaf = ct?.leaves?.[0];
+    const casHtml = ct
+      ? `<p class="muted-note"><strong>지도의 인명피해 위험은 결정 트리로 계산합니다.</strong> 위 표에서 인명피해는 트리(AUC ${auc(v.targets.casualty?.tree?.auc)})가 지도 PCY 점수(${auc(v.targets.casualty?.pcy?.auc)})보다 잘 맞혀서, 같은 설정(깊이 ${ct.max_depth}, 잎 최소 ${ct.min_leaf}건)으로 ${ct.train_years?.[0]}-${ct.train_years?.[1]}년 건축물 화재 ${ct.n_train.toLocaleString()}건 전체를 다시 학습했습니다 (잎 ${ct.n_leaves}개).${cLeaf ? ` 인명피해가 가장 잦은 잎: <strong>${cLeaf.conditions.map((c) => c.replace("NOT ", "≠ ")).join(" · ")}</strong> — ${cLeaf.n.toLocaleString()}건 중 ${pct(cLeaf.rate)} (평균의 ${cLeaf.lift}배)` : ""}</p>`
+      : "";
     return `
       <h3>4. 시간 분할 검증 (${v.train_years[0]}-${v.train_years[v.train_years.length - 1]} 학습 → ${v.test_years[0]}-${v.test_years[v.test_years.length - 1]} 시험)</h3>
       <table class="bench-table">
@@ -707,6 +789,7 @@
       </table>
       <p class="muted-note">AUC 0.5는 무작위, 1.0은 완벽입니다. 앞 4년 화재만으로 규칙(${v.rule_count_train}개)과 결정 트리(깊이 ${prop?.tree?.max_depth ?? "-"})를 만들고 뒤 2년 화재에 적용했습니다. 물리·공간 40점과 기상 보정은 화재 기록에 값이 없어 검증에서 빠졌습니다.</p>
       ${leafHtml}
+      ${casHtml}
     `;
   }
 
@@ -1040,6 +1123,14 @@
           state.validation = vResp.ok ? await vResp.json() : null;
         } catch {
           state.validation = null;
+        }
+      })(),
+      (async () => {
+        try {
+          const cResp = await fetch("data/casualty_tree.json");
+          state.casualtyTree = cResp.ok ? await cResp.json() : null;
+        } catch {
+          state.casualtyTree = null;
         }
       })(),
       fetchLiveWeatherForCenter(true),

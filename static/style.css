@@ -517,6 +517,39 @@ body,
   text-align: center;
 }
 
+.harm-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.harm-box {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.harm-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.harm-value {
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.harm-note {
+  font-size: 10.5px;
+  color: #475569;
+  line-height: 1.35;
+}
+
 .ic-section h3 {
   font-size: 12px;
   font-weight: 700;
