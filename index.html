@@ -100,6 +100,11 @@
       <button class="pill-btn" data-color="spread" type="button">번짐위험</button>
     </div>
 
+    <div id="casualty-view-pill" class="control-pill" role="group" aria-label="인명피해 기준" hidden>
+      <button class="pill-btn active" data-casview="annual" type="button" title="계절×시간대 12칸을 이 용도 화재가 실제로 난 비율로 가중 평균">연중 평균</button>
+      <button class="pill-btn" data-casview="now" type="button" title="지금 시간대·계절 기준">지금</button>
+    </div>
+
     <button id="btn-open-pcy-modal" class="icon-pill pcy-pill" type="button">🧮 PCY 리포트</button>
     <button id="btn-toggle-stations" class="icon-pill active" type="button" title="소방거점 표시 전환">🚒 소방서</button>
   </div>
@@ -134,6 +139,7 @@
     <div class="ic-section">
       <h3>피해 종류별 위험</h3>
       <div id="ic-harm" class="harm-grid"></div>
+      <div id="ic-cas-grid" class="cas-grid"></div>
     </div>
 
     <div id="ic-poi-section" class="ic-section hidden">

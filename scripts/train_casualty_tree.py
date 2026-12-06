@@ -37,6 +37,47 @@ from decision_tree import (  # noqa: E402
 TREE_OUT = miner.DATA_DIR / "casualty_tree.json"
 VALIDATION_IN = miner.DATA_DIR / "validation_report.json"
 
+# 지도의 '연중' 보기: 계절 4 × 시간대 3 = 12칸에서 트리를 각각 내려가고,
+# 그 건물 용도(장소대)의 화재가 실제로 그 칸에 난 비율로 가중 평균한다.
+SEASONS = ["계절:봄", "계절:여름", "계절:가을", "계절:겨울"]
+TIMES = ["시간대:주간(06-18)", "시간대:야간(18-24)", "시간대:심야(00-06)"]
+MIN_PLACE_FIRES = 1000  # 이보다 화재가 적은 장소대는 전체 분포를 쓴다
+
+
+def slot_weights(records: list[dict]) -> dict:
+    """장소대별로 (계절 × 시간대) 12칸에 화재가 난 비율을 구한다. 각 표의 합은 1."""
+    s_idx = {s: i for i, s in enumerate(SEASONS)}
+    t_idx = {t: j for j, t in enumerate(TIMES)}
+    counts: dict[str, list[list[int]]] = {}
+    overall = [[0] * len(TIMES) for _ in SEASONS]
+    for r in records:
+        b = r["basket"]
+        si = next((s_idx[x] for x in b if x in s_idx), None)
+        tj = next((t_idx[x] for x in b if x in t_idx), None)
+        if si is None or tj is None:
+            continue
+        overall[si][tj] += 1
+        place = next((x for x in b if x.startswith("장소대:")), None)
+        if place:
+            counts.setdefault(place, [[0] * len(TIMES) for _ in SEASONS])[si][tj] += 1
+
+    def norm(grid: list[list[int]]) -> list[list[float]]:
+        tot = sum(map(sum, grid))
+        return [[round(c / tot, 4) for c in row] for row in grid]
+
+    by_place = {
+        place: {"n": sum(map(sum, grid)), "weights": norm(grid)}
+        for place, grid in sorted(counts.items())
+        if sum(map(sum, grid)) >= MIN_PLACE_FIRES
+    }
+    return {
+        "seasons": SEASONS,
+        "times": TIMES,
+        "overall": {"n": sum(map(sum, overall)), "weights": norm(overall)},
+        "by_place": by_place,
+        "note": f"행 = 계절, 열 = 시간대. 화재 {MIN_PLACE_FIRES:,}건 미만 장소대는 overall 사용",
+    }
+
 
 def main() -> None:
     nfds_path = miner.resolve_nfds_path()
@@ -99,6 +140,7 @@ def main() -> None:
         "vocab_size": len(vocab),
         "validation": validation,
         "note": "lift = 잎의 인명피해 비율 / 전체 평균 비율. 검증 숫자는 2020-2023 학습 → 2024-2025 시험 결과",
+        "slot_weights": slot_weights(records),
         "leaves": leaves,
         "tree": to_dict(tree, vocab, base_rate),
     }

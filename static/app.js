@@ -62,6 +62,8 @@
     pcyCache: new Map(),
     casualtyTree: null,
     casualtyCache: new Map(),
+    casualtyAnnualCache: new Map(),
+    casualtyView: "annual", // "annual" = 계절×시간대 가중 평균, "now" = 지금 조건
     viewportCache: new Map(),
   };
 
@@ -93,6 +95,8 @@
     icScore: document.getElementById("ic-score"),
     icSplit: document.getElementById("ic-split"),
     icHarm: document.getElementById("ic-harm"),
+    icCasGrid: document.getElementById("ic-cas-grid"),
+    casualtyViewPill: document.getElementById("casualty-view-pill"),
     icPoiSection: document.getElementById("ic-poi-section"),
     icPoiBox: document.getElementById("ic-poi-box"),
     icPcyRules: document.getElementById("ic-pcy-rules"),
@@ -215,23 +219,80 @@
 
   // 인명피해 결정 트리(data/casualty_tree.json): 장바구니를 들고 뿌리에서 잎까지 내려가
   // 그 잎에 모인 과거 화재의 인명피해 비율을 읽는다. lift = 잎 비율 / 전체 평균 비율.
-  function predictCasualty(props) {
-    const model = state.casualtyTree;
-    if (!model || !model.tree) return null;
-    const { key, staticItems, humItem } = getBuildingBasket(props);
-    if (state.casualtyCache.has(key)) return state.casualtyCache.get(key);
-
-    const basketSet = new Set([...staticItems, state.timeItem, state.seasonItem, humItem]);
-    let node = model.tree;
+  function walkCasualtyTree(basketSet) {
+    let node = state.casualtyTree.tree;
     const path = [];
     while (node.item) {
       const has = basketSet.has(node.item);
       path.push(has ? node.item : `≠ ${node.item}`);
       node = has ? node.yes : node.no;
     }
-    const res = { rate: node.rate, lift: node.lift, n: node.n, pos: node.pos, path };
+    return { rate: node.rate, lift: node.lift, n: node.n, pos: node.pos, path };
+  }
+
+  // 지금 조건(현재 시간대·계절) 기준
+  function predictCasualty(props) {
+    const model = state.casualtyTree;
+    if (!model || !model.tree) return null;
+    const { key, staticItems, humItem } = getBuildingBasket(props);
+    if (state.casualtyCache.has(key)) return state.casualtyCache.get(key);
+    const res = walkCasualtyTree(new Set([...staticItems, state.timeItem, state.seasonItem, humItem]));
     state.casualtyCache.set(key, res);
     return res;
+  }
+
+  // 연중 기준: 계절 4 × 시간대 3 = 12칸에서 각각 트리를 내려가고,
+  // 이 건물 용도(장소대)의 화재가 실제로 그 칸에 난 비율(slot_weights)로 가중 평균한다.
+  function predictCasualtyAnnual(props) {
+    const model = state.casualtyTree;
+    const sw = model?.slot_weights;
+    if (!model || !model.tree || !sw) return null;
+    const { staticItems, humItem } = getBuildingBasket(props);
+    const key = `${staticItems.join("|")}#${humItem}`;
+    if (state.casualtyAnnualCache.has(key)) return state.casualtyAnnualCache.get(key);
+
+    const place = staticItems.find((it) => it.startsWith("장소대:"));
+    const wInfo = (place && sw.by_place?.[place]) || sw.overall;
+    const grid = [];
+    let avgRate = 0;
+    let best = null;
+    sw.seasons.forEach((season, i) => {
+      const row = [];
+      sw.times.forEach((time, j) => {
+        const leaf = walkCasualtyTree(new Set([...staticItems, time, season, humItem]));
+        const cell = { season, time, lift: leaf.lift, rate: leaf.rate, n: leaf.n, weight: wInfo.weights[i][j] };
+        avgRate += cell.weight * leaf.rate;
+        if (!best || cell.lift > best.lift) best = cell;
+        row.push(cell);
+      });
+      grid.push(row);
+    });
+    // 가장 위험한 칸이 여러 개면(예: 심야는 계절과 상관없이 같은 잎) 묶어서 이름 붙이기
+    const ties = grid.flat().filter((c) => c.lift === best.lift);
+    let bestLabel = `${shortSlot(best.season)} ${shortSlot(best.time)}`;
+    if (ties.length === sw.seasons.length && ties.every((c) => c.time === best.time)) {
+      bestLabel = `${shortSlot(best.time)} (계절 무관)`;
+    } else if (ties.length === sw.times.length && ties.every((c) => c.season === best.season)) {
+      bestLabel = `${shortSlot(best.season)} (시간대 무관)`;
+    } else if (ties.length > 1) {
+      bestLabel += ` 등 ${ties.length}칸`;
+    }
+    const res = {
+      grid,
+      bestLabel,
+      avgLift: model.base_rate > 0 ? avgRate / model.base_rate : 0,
+      avgRate,
+      best,
+      weightSource: place && sw.by_place?.[place] ? place : "전체 건축물 화재",
+    };
+    state.casualtyAnnualCache.set(key, res);
+    return res;
+  }
+
+  // 색상·툴팁에 쓰는 인명피해 배수: 연중 평균 또는 지금
+  function casualtyDisplayLift(evalRes) {
+    if (state.casualtyView === "annual" && evalRes.casualtyAnnual) return evalRes.casualtyAnnual.avgLift;
+    return evalRes.casualty?.lift;
   }
 
   function computeWeatherDelta(props) {
@@ -307,9 +368,10 @@
       .sort((a, b) => b.lift_prop - a.lift_prop || b.total_fires - a.total_fires);
     const propLift = propRules.length > 0 ? propRules[0].lift_prop : 1.0;
     const casualty = predictCasualty(props);
+    const casualtyAnnual = predictCasualtyAnnual(props);
     return {
       dynamicScore, dynamicGrade, spatialBase, pcyBonus, weatherDelta, maxLift, matchedRules,
-      propLift, propRule: propRules[0] || null, casualty,
+      propLift, propRule: propRules[0] || null, casualty, casualtyAnnual,
     };
   }
 
@@ -366,7 +428,7 @@
     else if (state.colorMode === "structure") fillColor = STRUCTURE_COLORS[props.structure] || "#94a3b8";
     else if (state.colorMode === "age") fillColor = ageColor(Number(props.age || 0));
     else if (state.colorMode === "spread") fillColor = spreadColor(props.spread_pct);
-    else if (state.colorMode === "casualty") fillColor = casualtyColor(evalRes.casualty?.lift);
+    else if (state.colorMode === "casualty") fillColor = casualtyColor(casualtyDisplayLift(evalRes));
 
     const selected = state.selectedId === props.id;
     if (highlight || selected) {
@@ -390,7 +452,7 @@
       const sp = Number(props.spread_pct || 0);
       fillOpacity = sp >= 90 ? 0.85 : sp >= 70 ? 0.66 : 0.42;
     } else if (state.colorMode === "casualty") {
-      const cl = Number(evalRes.casualty?.lift || 0);
+      const cl = Number(casualtyDisplayLift(evalRes) || 0);
       fillOpacity = cl >= 1.8 ? 0.85 : cl >= 1.2 ? 0.66 : 0.42;
     }
 
@@ -439,7 +501,9 @@
     el.statusText.textContent = `현재 화면 ${total.toLocaleString()}동 (${secLabel}) · 평균 ${avg}점 · 위험·경고 ${high.toLocaleString()}동${poiPart}`;
   }
 
-  function renderHarmBoxes(propLift, propRule, casualty) {
+  const shortSlot = (item) => String(item || "").replace(/^계절:|^시간대:/, "");
+
+  function renderHarmBoxes(propLift, propRule, casualty, annual) {
     const propBox = propRule
       ? `<div class="harm-value" style="color:${pcyLiftColor(propLift)}">평균의 ${propLift.toFixed(1)}배</div>
          <div class="harm-note">PCY 규칙 <strong>${propRule.items.join(" + ")}</strong><br/>${propRule.total_fires.toLocaleString()}건 중 ${pct(propRule.confidence_prop)} (평균 ${pct(baseRate("property"))})</div>`
@@ -448,6 +512,10 @@
     let casBox;
     if (!casualty) {
       casBox = `<div class="harm-value" style="color:#64748b">-</div><div class="harm-note">인명피해 트리를 불러오지 못했습니다</div>`;
+    } else if (annual) {
+      const b = annual.best;
+      casBox = `<div class="harm-value" style="color:${casualtyColor(annual.avgLift)}">연중 평균의 ${annual.avgLift.toFixed(1)}배</div>
+         <div class="harm-note">가장 위험: <strong>${annual.bestLabel}</strong> ${Number(b.lift).toFixed(1)}배<br/>지금(${shortSlot(state.seasonItem)} ${shortSlot(state.timeItem)}): ${Number(casualty.lift).toFixed(1)}배 · 결정 트리 경로 ${casualty.path.join(" · ")} (${casualty.n.toLocaleString()}건 중 ${pct(casualty.rate)})</div>`;
     } else {
       const base = state.casualtyTree?.base_rate;
       casBox = `<div class="harm-value" style="color:${casualtyColor(casualty.lift)}">평균의 ${Number(casualty.lift).toFixed(1)}배</div>
@@ -456,6 +524,33 @@
     return `
       <div class="harm-box"><span class="harm-label">대형 재산피해 · PCY 규칙</span>${propBox}</div>
       <div class="harm-box"><span class="harm-label">인명피해 · 결정 트리</span>${casBox}</div>`;
+  }
+
+  function casualtyBg(lift) {
+    const v = Number(lift || 0);
+    if (v >= 2.5) return "#fee2e2";
+    if (v >= 1.8) return "#ffedd5";
+    if (v >= 1.2) return "#fef9c3";
+    if (v >= 0.9) return "#e0f2fe";
+    return "#dcfce7";
+  }
+
+  // 계절 × 시간대 표: 칸마다 '그 조건에서 불이 나면 인명피해 비율이 평균의 몇 배인지', 지금 칸은 테두리
+  function renderCasualtyGrid(annual) {
+    if (!annual) return "";
+    const times = annual.grid[0].map((c) => shortSlot(c.time));
+    const head = `<tr><th></th>${times.map((t) => `<th>${t}</th>`).join("")}</tr>`;
+    const rows = annual.grid.map((row) => {
+      const cells = row.map((c) => {
+        const now = c.season === state.seasonItem && c.time === state.timeItem;
+        return `<td class="${now ? "now" : ""}" style="background:${casualtyBg(c.lift)};color:${casualtyColor(c.lift)}" title="${shortSlot(c.season)} ${shortSlot(c.time)}: 잎 ${c.n.toLocaleString()}건 중 ${pct(c.rate)} · 이 용도 화재의 ${pct(c.weight)}가 이 칸">${Number(c.lift).toFixed(1)}</td>`;
+      }).join("");
+      return `<tr><th>${shortSlot(row[0].season)}</th>${cells}</tr>`;
+    }).join("");
+    return `
+      <div class="cas-grid-title">인명피해 위험 · 계절 × 시간대 (평균의 배수, 테두리 = 지금)</div>
+      <table>${head}${rows}</table>
+      <div class="cas-grid-note">연중 평균 ${annual.avgLift.toFixed(2)}배 = 12칸을 ${annual.weightSource} 화재가 실제로 난 시간·계절 비율로 가중 평균 (평균 인명피해 비율 ${pct(state.casualtyTree?.base_rate)})</div>`;
   }
 
   function showInfoCard(feature) {
@@ -482,6 +577,7 @@
       propLift,
       propRule,
       casualty,
+      casualtyAnnual,
     } = evaluateBuilding(p);
     const gradeColor = GRADE_COLORS[dynamicGrade] || "#64748b";
 
@@ -499,7 +595,9 @@
     const poiPart = poiScore > 0 ? ` (화기업소 +${poiScore}점)` : "";
     el.icSplit.textContent = `PCY(k=2) ${pcyBonus}/60 + 물리·공간 ${spatialBase}/40${poiPart}${wText}`;
 
-    el.icHarm.innerHTML = renderHarmBoxes(propLift, propRule, casualty);
+    el.icHarm.innerHTML = renderHarmBoxes(propLift, propRule, casualty, casualtyAnnual);
+    el.icCasGrid.innerHTML = renderCasualtyGrid(casualtyAnnual);
+    el.icCasGrid.hidden = !casualtyAnnual;
 
     const poiCnt = Number(p.fire_poi_count || 0);
     if (poiCnt > 0) {
@@ -606,7 +704,7 @@
         state.layerById.set(p.id, layer);
 
         const ev = evaluateBuilding(p);
-        const pcyStr = (ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "") + (ev.casualty ? ` · 인명 ${Number(ev.casualty.lift).toFixed(1)}배` : "");
+        const pcyStr = (ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "") + (ev.casualtyAnnual ? ` · 인명 연중 ${ev.casualtyAnnual.avgLift.toFixed(1)}배(최대 ${Number(ev.casualtyAnnual.best.lift).toFixed(1)})` : (ev.casualty ? ` · 인명 ${Number(ev.casualty.lift).toFixed(1)}배` : ""));
         const poiTip = p.fire_poi_count > 0 ? `<br/>🔥 화기업소 ${p.fire_poi_count}곳 (${(p.fire_poi_types || []).slice(0, 2).join(", ")})` : "";
         const tip = `<strong>${p.name || "건물"}</strong><br/>위험도 ${ev.dynamicScore}점 (${ev.dynamicGrade})${pcyStr}<br/>${p.usage || "-"} · ${p.floors || "-"}층 · ${p.built_year || "-"}년${poiTip}`;
         layer.bindTooltip(tip, { sticky: true, direction: "top", className: "bldg-tooltip", offset: [0, -6] });
@@ -627,7 +725,7 @@
       const p = feature.properties;
       layer.setStyle(styleBuilding(feature, false));
       const ev = evaluateBuilding(p);
-      const pcyStr = (ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "") + (ev.casualty ? ` · 인명 ${Number(ev.casualty.lift).toFixed(1)}배` : "");
+      const pcyStr = (ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "") + (ev.casualtyAnnual ? ` · 인명 연중 ${ev.casualtyAnnual.avgLift.toFixed(1)}배(최대 ${Number(ev.casualtyAnnual.best.lift).toFixed(1)})` : (ev.casualty ? ` · 인명 ${Number(ev.casualty.lift).toFixed(1)}배` : ""));
       const poiTip = p.fire_poi_count > 0 ? `<br/>🔥 화기업소 ${p.fire_poi_count}곳 (${(p.fire_poi_types || []).slice(0, 2).join(", ")})` : "";
       layer.setTooltipContent(
         `<strong>${p.name || "건물"}</strong><br/>위험도 ${ev.dynamicScore}점 (${ev.dynamicGrade})${pcyStr}<br/>${p.usage || "-"} · ${p.floors || "-"}층 · ${p.built_year || "-"}년${poiTip}`
@@ -1073,6 +1171,16 @@
         document.querySelectorAll("[data-color]").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         state.colorMode = btn.dataset.color;
+        el.casualtyViewPill.hidden = state.colorMode !== "casualty";
+        restyleAll();
+      });
+    });
+
+    document.querySelectorAll("[data-casview]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-casview]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.casualtyView = btn.dataset.casview;
         restyleAll();
       });
     });
