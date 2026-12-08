@@ -13,7 +13,7 @@ import math
 import os
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from itertools import combinations
 from pathlib import Path
@@ -386,8 +386,15 @@ def fire_year(row: dict[str, str]) -> int | None:
     return dt.year if dt else None
 
 
-def load_records(nfds_path: Path) -> tuple[list[tuple[int | None, float]], list[dict[str, Any]]]:
-    """전체 화재의 (연도, 재산피해)와 건축물 화재 장바구니 기록을 읽는다."""
+def load_records(
+    nfds_path: Path,
+    extra: Callable[[dict[str, str]], Any] | None = None,
+) -> tuple[list[tuple[int | None, float]], list[dict[str, Any]]]:
+    """전체 화재의 (연도, 재산피해)와 건축물 화재 장바구니 기록을 읽는다.
+
+    extra를 주면 원본 행으로 extra(row)를 불러 기록의 "extra"에 담는다
+    (tree_experiment.py가 거르기 규칙을 다시 쓰지 않고 추가 품목만 붙이려고 쓴다).
+    """
     all_fires: list[tuple[int | None, float]] = []
     building_records: list[dict[str, Any]] = []
 
@@ -419,6 +426,8 @@ def load_records(nfds_path: Path) -> tuple[list[tuple[int | None, float]], list[
                 "spread": "" if spread in SKIP_VALUES else spread,
             }
         )
+        if extra is not None:
+            building_records[-1]["extra"] = extra(row)
     return all_fires, building_records
 
 

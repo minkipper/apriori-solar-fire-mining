@@ -1,0 +1,184 @@
+{
+  "target": "인명피해 1명 이상 화재",
+  "train_years": [
+    2020,
+    2021,
+    2022,
+    2023
+  ],
+  "test_years": [
+    2024,
+    2025
+  ],
+  "n_train": 101220,
+  "n_test": 49673,
+  "groups": {
+    "A": "연면적 구간, 지하층 유무 (지도 건물 속성과 맞출 수 있음)",
+    "B": "주말/평일, 풍속 구간, 기온 구간 (실시간 날씨·달력)",
+    "C": "발화층, 건물 상태 (참고용, 지도에서 알 수 없음)"
+  },
+  "results": [
+    {
+      "groups": "-",
+      "depth": 4,
+      "min_leaf": 300,
+      "auc": 0.6139,
+      "top10_hit_rate": 0.1077,
+      "top10_lift": 1.87,
+      "residential_auc": 0.5674,
+      "residential_distinct_scores": 8,
+      "n_leaves": 16,
+      "new_items_used": [],
+      "fit_sec": 0.0
+    },
+    {
+      "groups": "-",
+      "depth": 5,
+      "min_leaf": 300,
+      "auc": 0.6179,
+      "top10_hit_rate": 0.1083,
+      "top10_lift": 1.88,
+      "residential_auc": 0.5747,
+      "residential_distinct_scores": 14,
+      "n_leaves": 30,
+      "new_items_used": [],
+      "fit_sec": 0.0
+    },
+    {
+      "groups": "-",
+      "depth": 6,
+      "min_leaf": 300,
+      "auc": 0.6205,
+      "top10_hit_rate": 0.1092,
+      "top10_lift": 1.89,
+      "residential_auc": 0.58,
+      "residential_distinct_scores": 22,
+      "n_leaves": 52,
+      "new_items_used": [],
+      "fit_sec": 0.0
+    },
+    {
+      "groups": "-",
+      "depth": 6,
+      "min_leaf": 150,
+      "auc": 0.6186,
+      "top10_hit_rate": 0.109,
+      "top10_lift": 1.89,
+      "residential_auc": 0.5765,
+      "residential_distinct_scores": 28,
+      "n_leaves": 59,
+      "new_items_used": [],
+      "fit_sec": 0.0
+    },
+    {
+      "groups": "-",
+      "depth": 8,
+      "min_leaf": 150,
+      "auc": 0.6206,
+      "top10_hit_rate": 0.107,
+      "top10_lift": 1.86,
+      "residential_auc": 0.5763,
+      "residential_distinct_scores": 64,
+      "n_leaves": 151,
+      "new_items_used": [],
+      "fit_sec": 0.0
+    },
+    {
+      "groups": "A",
+      "depth": 6,
+      "min_leaf": 300,
+      "auc": 0.6255,
+      "top10_hit_rate": 0.1136,
+      "top10_lift": 1.97,
+      "residential_auc": 0.5799,
+      "residential_distinct_scores": 24,
+      "n_leaves": 51,
+      "new_items_used": [
+        "연면적:100-330㎡",
+        "연면적:1000㎡이상",
+        "연면적:100㎡미만",
+        "연면적:330-1000㎡",
+        "지하층:있음"
+      ],
+      "fit_sec": 0.0
+    },
+    {
+      "groups": "AB",
+      "depth": 6,
+      "min_leaf": 300,
+      "auc": 0.6148,
+      "top10_hit_rate": 0.1081,
+      "top10_lift": 1.87,
+      "residential_auc": 0.5707,
+      "residential_distinct_scores": 24,
+      "n_leaves": 52,
+      "new_items_used": [
+        "기온:0-15도",
+        "기온:15-25도",
+        "기온:영하",
+        "연면적:100-330㎡",
+        "연면적:1000㎡이상",
+        "연면적:100㎡미만",
+        "연면적:330-1000㎡",
+        "요일:주말",
+        "지하층:없음",
+        "풍속:약함(0-4)"
+      ],
+      "fit_sec": 0.0
+    },
+    {
+      "groups": "AB",
+      "depth": 8,
+      "min_leaf": 150,
+      "auc": 0.6181,
+      "top10_hit_rate": 0.1117,
+      "top10_lift": 1.94,
+      "residential_auc": 0.5761,
+      "residential_distinct_scores": 60,
+      "n_leaves": 148,
+      "new_items_used": [
+        "기온:0-15도",
+        "기온:15-25도",
+        "기온:영하",
+        "연면적:100-330㎡",
+        "연면적:1000㎡이상",
+        "연면적:100㎡미만",
+        "연면적:330-1000㎡",
+        "요일:주말",
+        "지하층:없음",
+        "지하층:있음",
+        "풍속:강함(5+)",
+        "풍속:약함(0-4)"
+      ],
+      "fit_sec": 0.1
+    },
+    {
+      "groups": "ABC",
+      "depth": 6,
+      "min_leaf": 300,
+      "auc": 0.6213,
+      "top10_hit_rate": 0.1057,
+      "top10_lift": 1.83,
+      "residential_auc": 0.573,
+      "residential_distinct_scores": 25,
+      "n_leaves": 53,
+      "new_items_used": [
+        "건물상태:사용중",
+        "기온:0-15도",
+        "기온:15-25도",
+        "기온:영하",
+        "발화층:1층",
+        "발화층:2층이상",
+        "연면적:100-330㎡",
+        "연면적:1000㎡이상",
+        "연면적:100㎡미만",
+        "연면적:330-1000㎡",
+        "요일:주말",
+        "지하층:없음",
+        "지하층:있음",
+        "풍속:약함(0-4)"
+      ],
+      "fit_sec": 0.0
+    }
+  ]
+}
