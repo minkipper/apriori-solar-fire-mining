@@ -12,19 +12,45 @@
     "algorithm": "PCY",
     "max_k": 2,
     "n_buckets": 32771,
-    "c1_items": 44,
-    "l1_frequent_items": 43,
-    "naive_c2_pairs": 903,
-    "bitmap_frequent_buckets": 283,
-    "c2_candidates": 283,
-    "l2_frequent_pairs": 283,
-    "c2_reduction": 0.6866,
-    "l1_pair_buckets_used": 903,
+    "c1_items": 48,
+    "l1_frequent_items": 47,
+    "naive_c2_pairs": 1081,
+    "bitmap_frequent_buckets": 395,
+    "c2_candidates": 395,
+    "l2_frequent_pairs": 395,
+    "c2_reduction": 0.6346,
+    "l1_pair_buckets_used": 1081,
     "colliding_l1_pairs": 0,
-    "bucket_to_triangular_ratio": 36.3,
-    "seconds": 0.037
+    "bucket_to_triangular_ratio": 30.3,
+    "seconds": 0.051
   },
-  "bonferroni_tests": 903,
+  "bonferroni_tests": 1081,
+  "temperature_rate": {
+    "기온:30도미만": {
+      "sido_days": 2996,
+      "cases": 1001,
+      "cases_per_sido_day": 0.33,
+      "vs_average": 0.21
+    },
+    "기온:30-33도": {
+      "sido_days": 1453,
+      "cases": 3677,
+      "cases_per_sido_day": 2.53,
+      "vs_average": 1.61
+    },
+    "기온:33-35도": {
+      "sido_days": 481,
+      "cases": 1924,
+      "cases_per_sido_day": 4.0,
+      "vs_average": 2.55
+    },
+    "기온:35도이상": {
+      "sido_days": 272,
+      "cases": 1562,
+      "cases_per_sido_day": 5.74,
+      "vs_average": 3.66
+    }
+  },
   "rules": [
     {
       "items": [
@@ -40,6 +66,18 @@
     },
     {
       "items": [
+        "기온:30도미만",
+        "월:5월"
+      ],
+      "count": 95,
+      "support": 0.0116,
+      "lift": 7.38,
+      "conf_a_to_b": 0.095,
+      "conf_b_to_a": 0.905,
+      "p_value": 5.036751667960508e-49
+    },
+    {
+      "items": [
         "나이:80+",
         "장소:주거지 주변"
       ],
@@ -48,7 +86,19 @@
       "lift": 3.51,
       "conf_a_to_b": 0.143,
       "conf_b_to_a": 0.366,
-      "p_value": 7.137217779988643e-31
+      "p_value": 7.137217779988542e-31
+    },
+    {
+      "items": [
+        "기온:30도미만",
+        "월:6월"
+      ],
+      "count": 301,
+      "support": 0.0369,
+      "lift": 3.25,
+      "conf_a_to_b": 0.301,
+      "conf_b_to_a": 0.399,
+      "p_value": 5.310799029916655e-67
     },
     {
       "items": [
@@ -60,7 +110,19 @@
       "lift": 3.01,
       "conf_a_to_b": 0.326,
       "conf_b_to_a": 0.226,
-      "p_value": 3.1989374313221648e-40
+      "p_value": 3.1989374313221195e-40
+    },
+    {
+      "items": [
+        "기온:35도이상",
+        "시도:대구광역시"
+      ],
+      "count": 116,
+      "support": 0.0142,
+      "lift": 2.93,
+      "conf_a_to_b": 0.074,
+      "conf_b_to_a": 0.56,
+      "p_value": 4.2769156879947486e-23
     },
     {
       "items": [
@@ -76,6 +138,18 @@
     },
     {
       "items": [
+        "기온:30도미만",
+        "월:9월"
+      ],
+      "count": 179,
+      "support": 0.0219,
+      "lift": 2.55,
+      "conf_a_to_b": 0.179,
+      "conf_b_to_a": 0.313,
+      "p_value": 6.45232092660719e-28
+    },
+    {
+      "items": [
         "나이:80+",
         "장소:논밭"
       ],
@@ -84,7 +158,7 @@
       "lift": 2.39,
       "conf_a_to_b": 0.313,
       "conf_b_to_a": 0.249,
-      "p_value": 2.560583636710619e-36
+      "p_value": 2.5605836367106558e-36
     },
     {
       "items": [
@@ -136,6 +210,30 @@
     },
     {
       "items": [
+        "기온:35도이상",
+        "월:7월"
+      ],
+      "count": 1169,
+      "support": 0.1432,
+      "lift": 1.85,
+      "conf_a_to_b": 0.748,
+      "conf_b_to_a": 0.354,
+      "p_value": 7.005385135607733e-90
+    },
+    {
+      "items": [
+        "기온:30-33도",
+        "시도:제주특별자치도"
+      ],
+      "count": 187,
+      "support": 0.0229,
+      "lift": 1.81,
+      "conf_a_to_b": 0.051,
+      "conf_b_to_a": 0.813,
+      "p_value": 7.505902665732509e-14
+    },
+    {
+      "items": [
         "나이:65-79",
         "장소:집"
       ],
@@ -144,7 +242,7 @@
       "lift": 1.73,
       "conf_a_to_b": 0.099,
       "conf_b_to_a": 0.342,
-      "p_value": 1.0140597631996007e-10
+      "p_value": 1.0140597631995864e-10
     },
     {
       "items": [
@@ -160,6 +258,18 @@
     },
     {
       "items": [
+        "기온:30도미만",
+        "시도:인천광역시"
+      ],
+      "count": 103,
+      "support": 0.0126,
+      "lift": 1.73,
+      "conf_a_to_b": 0.103,
+      "conf_b_to_a": 0.212,
+      "p_value": 1.7328566390899007e-07
+    },
+    {
+      "items": [
         "성별:여자",
         "장소:논밭"
       ],
@@ -168,7 +278,7 @@
       "lift": 1.71,
       "conf_a_to_b": 0.224,
       "conf_b_to_a": 0.356,
-      "p_value": 1.3203120868401694e-22
+      "p_value": 1.3203120868401317e-22
     },
     {
       "items": [
@@ -184,6 +294,18 @@
     },
     {
       "items": [
+        "기온:35도이상",
+        "시도:서울특별시"
+      ],
+      "count": 195,
+      "support": 0.0239,
+      "lift": 1.66,
+      "conf_a_to_b": 0.125,
+      "conf_b_to_a": 0.318,
+      "p_value": 2.3950667935970737e-11
+    },
+    {
+      "items": [
         "나이:20-39",
         "장소:실내 작업장"
       ],
@@ -193,6 +315,18 @@
       "conf_a_to_b": 0.141,
       "conf_b_to_a": 0.385,
       "p_value": 7.936290979059693e-15
+    },
+    {
+      "items": [
+        "기온:30도미만",
+        "시도:서울특별시"
+      ],
+      "count": 124,
+      "support": 0.0152,
+      "lift": 1.65,
+      "conf_a_to_b": 0.124,
+      "conf_b_to_a": 0.202,
+      "p_value": 1.3508405835537844e-07
     },
     {
       "items": [
@@ -216,7 +350,19 @@
       "lift": 1.6,
       "conf_a_to_b": 0.211,
       "conf_b_to_a": 0.093,
-      "p_value": 6.2229541005367795e-06
+      "p_value": 6.2229541005367355e-06
+    },
+    {
+      "items": [
+        "기온:35도이상",
+        "시도:경상북도"
+      ],
+      "count": 221,
+      "support": 0.0271,
+      "lift": 1.59,
+      "conf_a_to_b": 0.141,
+      "conf_b_to_a": 0.304,
+      "p_value": 5.610662717662677e-11
     },
     {
       "items": [
@@ -240,7 +386,7 @@
       "lift": 1.56,
       "conf_a_to_b": 0.084,
       "conf_b_to_a": 0.364,
-      "p_value": 7.67125745623041e-08
+      "p_value": 7.671257456230519e-08
     },
     {
       "items": [
@@ -276,7 +422,7 @@
       "lift": 1.43,
       "conf_a_to_b": 0.188,
       "conf_b_to_a": 0.133,
-      "p_value": 2.5754938562470975e-05
+      "p_value": 2.5754938562470606e-05
     },
     {
       "items": [
@@ -300,7 +446,19 @@
       "lift": 1.41,
       "conf_a_to_b": 0.452,
       "conf_b_to_a": 0.613,
-      "p_value": 2.0184626891910485e-46
+      "p_value": 2.0184626891905896e-46
+    },
+    {
+      "items": [
+        "기온:33-35도",
+        "시도:경상남도"
+      ],
+      "count": 247,
+      "support": 0.0303,
+      "lift": 1.38,
+      "conf_a_to_b": 0.128,
+      "conf_b_to_a": 0.325,
+      "p_value": 6.152322898884094e-07
     },
     {
       "items": [
@@ -328,6 +486,18 @@
     },
     {
       "items": [
+        "기온:33-35도",
+        "시도:경상북도"
+      ],
+      "count": 232,
+      "support": 0.0284,
+      "lift": 1.36,
+      "conf_a_to_b": 0.121,
+      "conf_b_to_a": 0.32,
+      "p_value": 4.426836932910127e-06
+    },
+    {
+      "items": [
         "나이:20-39",
         "장소:실외 기타"
       ],
@@ -352,15 +522,51 @@
     },
     {
       "items": [
-        "나이:65-79",
-        "장소:길가"
+        "기온:33-35도",
+        "월:8월"
       ],
-      "count": 229,
-      "support": 0.028,
-      "lift": 1.31,
-      "conf_a_to_b": 0.142,
-      "conf_b_to_a": 0.258,
-      "p_value": 4.867905301629831e-05
+      "count": 1064,
+      "support": 0.1303,
+      "lift": 1.32,
+      "conf_a_to_b": 0.553,
+      "conf_b_to_a": 0.31,
+      "p_value": 5.560164222111499e-20
+    },
+    {
+      "items": [
+        "기온:30-33도",
+        "시도:전라남도"
+      ],
+      "count": 461,
+      "support": 0.0565,
+      "lift": 1.3,
+      "conf_a_to_b": 0.125,
+      "conf_b_to_a": 0.585,
+      "p_value": 1.9340856817483407e-08
+    },
+    {
+      "items": [
+        "기온:35도이상",
+        "시도:경기도"
+      ],
+      "count": 422,
+      "support": 0.0517,
+      "lift": 1.26,
+      "conf_a_to_b": 0.27,
+      "conf_b_to_a": 0.242,
+      "p_value": 1.1784602268841158e-06
+    },
+    {
+      "items": [
+        "기온:30-33도",
+        "월:8월"
+      ],
+      "count": 1880,
+      "support": 0.2303,
+      "lift": 1.22,
+      "conf_a_to_b": 0.511,
+      "conf_b_to_a": 0.548,
+      "p_value": 1.3030959717119686e-20
     },
     {
       "items": [
@@ -457,4 +663,4 @@
       73
     ]
   ]
-}
+}
