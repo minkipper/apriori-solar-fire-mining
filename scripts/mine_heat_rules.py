@@ -12,7 +12,8 @@
 - 피해 정도(결과) 항목이 없어서 '조건 → 대형 피해' 규칙 대신, 두 조건이 우연보다 얼마나 자주
   함께 나타나는지(향상도 = P(A∩B) / (P(A)·P(B)), 교재 6장)를 본다.
 - 위치가 시군구 단위라 건물 점수가 아니라 시군구 집계로 지도에 쓴다.
-- 기온 항목이 없다. 그날 최고기온은 나중에 발생일자 + 시군구로 붙여야 한다.
+- 기온 항목이 없어서, fetch_heat_weather.py로 받은 시도별 하루 최고기온을 발생일자 + 발생시도로 붙인다
+  (파일이 없으면 기온 품목 없이 진행).
 
 시험 단계라 기본값은 2024-2025년 행만 쓴다 (--years 로 바꿀 수 있음).
 표준 라이브러리만 사용한다.  실행: python scripts/mine_heat_rules.py [--csv 경로] [--years 2024,2025]
@@ -30,6 +31,27 @@ from pathlib import Path
 import mine_pcy_rules as miner
 
 OUT_PATH = miner.DATA_DIR / "heat_rules_sample.json"
+TMAX_PATH = miner.DATA_DIR / "heat_daily_tmax.json"  # fetch_heat_weather.py가 만든 시도별 하루 최고기온
+
+# 최고기온 구간. 33도는 폭염주의보, 35도는 폭염경보 기준 (일 최고 체감온도 기준이지만 시험용으로 기온에 맞춤)
+TEMP_BANDS: tuple[tuple[float, str], ...] = ((30.0, "기온:30도미만"), (33.0, "기온:30-33도"), (35.0, "기온:33-35도"))
+TEMP_TOP = "기온:35도이상"
+
+
+def temp_item(tmax: float | None) -> str | None:
+    if tmax is None:
+        return None
+    for upper, label in TEMP_BANDS:
+        if tmax < upper:
+            return label
+    return TEMP_TOP
+
+
+def load_tmax() -> dict[str, dict[str, float]]:
+    """시도별 하루 최고기온. 파일이 없으면 빈 사전 (기온 품목 없이 진행)."""
+    if not TMAX_PATH.exists():
+        return {}
+    return json.loads(TMAX_PATH.read_text(encoding="utf-8")).get("tmax", {})
 CSV_GLOB = "*온열질환*"  # 확장자 .csv/.CSV 모두
 
 
@@ -67,7 +89,7 @@ def age_band(raw: str) -> str | None:
     return "나이:80+"
 
 
-def build_heat_basket(row: dict[str, str]) -> tuple[int | None, set[str]]:
+def build_heat_basket(row: dict[str, str], tmax: dict[str, dict[str, float]] | None = None) -> tuple[int | None, set[str]]:
     """온열질환자 1명 → (연도, 장바구니). 재난마다 바꿔 끼우는 부분은 이 함수뿐이다."""
     items: set[str] = set()
     year = None
@@ -75,6 +97,10 @@ def build_heat_basket(row: dict[str, str]) -> tuple[int | None, set[str]]:
     if m:
         year = int(m.group(1))
         items.add(f"월:{int(m.group(2))}월")
+        if tmax:
+            t_item = temp_item(tmax.get(row.get("발생시도", ""), {}).get(row.get("발생일자", "")[:10]))
+            if t_item:
+                items.add(t_item)
     band = age_band(row.get("나이", ""))
     if band:
         items.add(band)
@@ -97,9 +123,11 @@ def main() -> None:
     years = None if args.years == "all" else {int(y) for y in args.years.split(",")}
     print(f"[1/3] {path.name}: {len(rows):,}행, 항목 {list(rows[0].keys()) if rows else []}")
 
+    tmax = load_tmax()
+    print(f"      기온: {'시도 ' + str(len(tmax)) + '곳 하루 최고기온 사용' if tmax else '파일 없음 (python scripts/fetch_heat_weather.py 먼저 실행)'}")
     records = []
     for row in rows:
-        year, basket = build_heat_basket(row)
+        year, basket = build_heat_basket(row, tmax)
         if years is not None and year not in years:
             continue
         if len(basket) >= 2:
@@ -147,6 +175,31 @@ def main() -> None:
     for r in rules[:8]:
         print(f"      {' + '.join(r['items'])}: {r['count']:,}명, 향상도 {r['lift']}")
 
+    # 기온 구간별 '하루 환자 수': 시도-날짜마다 그날 기온 구간을 정하고, 구간별로 (환자 수 / 해당 시도-날짜 수)를 낸다.
+    # 화재의 향상도처럼 '이 조건인 날은 평소의 몇 배'를 보여줘서, 예보 기온으로 알림을 판단할 때 쓴다.
+    temp_rate = {}
+    if tmax:
+        day_counts: Counter = Counter()
+        for sido, days in tmax.items():
+            for day, val in days.items():
+                if years is None or int(day[:4]) in years:
+                    day_counts[temp_item(val)] += 1
+        case_counts = Counter(i for r in records for i in r["basket"] if i.startswith("기온:"))
+        total_days = sum(day_counts.values())
+        total_cases = sum(case_counts.values())
+        base = total_cases / total_days if total_days else 0
+        for label in [b for _, b in TEMP_BANDS] + [TEMP_TOP]:
+            d, c = day_counts.get(label, 0), case_counts.get(label, 0)
+            temp_rate[label] = {
+                "sido_days": d,
+                "cases": c,
+                "cases_per_sido_day": round(c / d, 2) if d else None,
+                "vs_average": round((c / d) / base, 2) if d and base else None,
+            }
+        print("      기온 구간별 시도 하루 평균 환자 수 (평균 대비):")
+        for label, v in temp_rate.items():
+            print(f"        {label}: {v['cases_per_sido_day']}명 ({v['vs_average']}배, {v['sido_days']:,}시도-일)")
+
     sigungu = Counter(r["sigungu"] for r in records)
     out = {
         "hazard": "heat",
@@ -157,6 +210,7 @@ def main() -> None:
         "note": "시험용 일부 데이터. 결과 항목이 없어 '조건 쌍의 동시 출현 향상도'를 본다. 인구 대비 발생률이 아니라 환자 수 기준이다.",
         "pcy": stats,
         "bonferroni_tests": n_tests,
+        "temperature_rate": temp_rate,
         "rules": rules,
         "sigungu_counts_top20": sigungu.most_common(20),
     }
