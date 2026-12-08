@@ -22,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from scripts import demo_data, vworld_service  # noqa: E402
+from scripts import demo_data, heat_service, vworld_service  # noqa: E402
 
 ALLOWED_WMTS_LAYERS = {
     "Base": "png",
@@ -86,6 +86,15 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
             try:
                 weather = vworld_service.fetch_live_weather(lat, lon)
                 self._send_json(weather)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=502)
+            return
+
+        if path == "/api/heat/overview":
+            # 폭염 탭: 시도별 최고기온(예보 또는 과거 날짜) × 온열질환 패턴 (scripts/heat_service.py)
+            date = (qs.get("date", [""])[0] or "").strip() or None
+            try:
+                self._send_json(heat_service.get_overview(date))
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=502)
             return

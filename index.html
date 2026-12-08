@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>대한민국 건물 화재 위험도 지도 (브이월드 GIS + PCY k=2)</title>
+  <title>재난 위험 지도 (화재 · 폭염)</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <link rel="stylesheet" href="static/style.css" />
 </head>
@@ -85,6 +85,11 @@
 
   <!-- 우상단 미니 컨트롤 -->
   <div class="floating-controls">
+    <div class="control-pill hazard-pill" role="group" aria-label="재난 종류">
+      <button class="pill-btn active" data-hazard="fire" type="button">🔥 화재</button>
+      <button class="pill-btn" data-hazard="heat" type="button">🌡️ 폭염</button>
+    </div>
+
     <div class="control-pill" role="group" aria-label="배경지도">
       <button class="pill-btn active" data-basemap="vworld_base" type="button">일반지도</button>
       <button class="pill-btn" data-basemap="vworld_hybrid" type="button">위성</button>
@@ -172,6 +177,19 @@
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <!-- 폭염 탭: 시도별 위험 단계 (static/heat.js) -->
+  <aside id="heat-panel" class="heat-panel hidden" aria-label="폭염 위험 시도 목록">
+    <div class="heat-head">
+      <h2>🌡️ 폭염 위험 (시도별)</h2>
+      <div class="control-pill" role="group" aria-label="기준 날짜">
+        <button class="pill-btn active" data-heatmode="forecast" type="button">오늘·내일 예보</button>
+        <button class="pill-btn" data-heatmode="past" type="button" title="과거 기록에서 가장 더웠던 날">가장 더웠던 날</button>
+      </div>
+    </div>
+    <div id="heat-body" class="heat-body"></div>
+  </aside>
+
   <script src="static/app.js"></script>
+  <script src="static/heat.js"></script>
 </body>
 </html>

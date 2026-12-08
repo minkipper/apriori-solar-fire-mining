@@ -886,3 +886,42 @@ body,
     grid-template-columns: 1fr 1fr;
   }
 }
+
+/* ── 재난 탭: 폭염 (static/heat.js) ── */
+.hazard-pill .pill-btn { font-weight: 700; }
+body.hazard-heat .floating-controls > :not(.hazard-pill) { display: none !important; }
+body.hazard-heat #search-box,
+body.hazard-heat #zoom-hint,
+body.hazard-heat #info-card { display: none !important; }
+
+.heat-panel {
+  position: fixed;
+  top: 64px;
+  right: 14px;
+  z-index: 1000;
+  width: min(380px, calc(100vw - 28px));
+  max-height: calc(100vh - 84px);
+  overflow-y: auto;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18);
+  padding: 14px 16px;
+}
+.heat-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.heat-head h2 { font-size: 16px; margin: 0; }
+.heat-summary { margin: 4px 0 8px; font-size: 13px; }
+.heat-legend { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 11px; color: #475569; margin-bottom: 8px; }
+.heat-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+.heat-badge { color: #fff; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 8px; }
+.heat-region { border-top: 1px solid #e2e8f0; padding: 9px 0; transition: background 0.3s; }
+.heat-region.flash { background: #fef3c7; }
+.heat-region-head { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
+.heat-days { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: #334155; margin-top: 4px; }
+.heat-day { display: inline-flex; align-items: center; gap: 4px; }
+.heat-evidence { font-size: 12px; color: #334155; margin-top: 4px; }
+.heat-sub { font-size: 11px; color: #64748b; margin-top: 6px; }
+.heat-patterns { margin: 2px 0 0 16px; padding: 0; font-size: 12px; }
+.heat-patterns .muted, .heat-body .muted { color: #64748b; }
+.heat-warn { font-size: 12px; color: #9a3412; background: #fff7ed; border-radius: 8px; padding: 8px; }
+.heat-note { font-size: 11px; color: #64748b; margin-top: 10px; }
