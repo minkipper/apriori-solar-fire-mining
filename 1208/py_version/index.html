@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>대한민국 건물 화재 위험도 지도 (브이월드 GIS + PCY k=2)</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="static/style.css" />
+</head>
+<body>
+  <div id="map"></div>
+
+  <!-- 좌상단 플로팅 검색 · 상태 · 환경 설정 카드 -->
+  <div class="floating-search" id="search-box">
+    <div class="search-row">
+      <input
+        id="search-input"
+        type="search"
+        placeholder="전국 장소·도로명주소 검색 (예: 강남역, 광장시장, 부산 국제시장, 세종여고)"
+        autocomplete="off"
+      />
+      <button id="btn-search" class="btn-primary" type="button">검색</button>
+    </div>
+    <div id="search-results" class="search-results hidden"></div>
+
+    <div class="status-row">
+      <span id="status-text">현재 화면 건물 불러오는 중...</span>
+      <button id="btn-toggle-env" class="link-btn" type="button">환경 설정</button>
+    </div>
+
+    <div class="weather-row" id="weather-row">
+      <span id="weather-text">현재 기상 정보를 불러오는 중...</span>
+      <button id="btn-reset-live" class="link-btn hidden" type="button">실시간 복귀</button>
+    </div>
+
+    <!-- 접이식 실시간 장바구니 환경 시뮬레이터 -->
+    <div id="env-panel" class="env-panel hidden">
+      <div class="env-head">
+        <span>실시간 장바구니 조건 (PCY 매칭)</span>
+        <strong id="env-hum-badge" class="env-badge">습도:보통(30-60)</strong>
+      </div>
+
+      <div class="env-block">
+        <span class="env-label">시간대</span>
+        <div class="seg-group" id="time-seg">
+          <button class="seg-btn active" data-time="시간대:주간(06-18)" type="button">주간 06-18</button>
+          <button class="seg-btn" data-time="시간대:야간(18-24)" type="button">야간 18-24</button>
+          <button class="seg-btn" data-time="시간대:심야(00-06)" type="button">심야 00-06</button>
+        </div>
+      </div>
+
+      <div class="env-block">
+        <span class="env-label">계절</span>
+        <div class="seg-group four" id="season-seg">
+          <button class="seg-btn active" data-season="계절:봄" type="button">봄</button>
+          <button class="seg-btn" data-season="계절:여름" type="button">여름</button>
+          <button class="seg-btn" data-season="계절:가을" type="button">가을</button>
+          <button class="seg-btn" data-season="계절:겨울" type="button">겨울</button>
+        </div>
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-label">
+          <span>상대습도</span>
+          <strong id="val-humidity">50%</strong>
+        </div>
+        <input id="slider-humidity" type="range" min="0" max="100" step="1" value="50" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-label">
+          <span>풍속 (연소확대 가중)</span>
+          <strong id="val-wind">2.5 m/s</strong>
+        </div>
+        <input id="slider-wind" type="range" min="0" max="25" step="0.1" value="2.5" />
+      </div>
+
+      <div class="preset-row">
+        <button class="preset-btn" data-time="시간대:주간(06-18)" data-season="계절:봄" data-humidity="50" data-wind="2.5" type="button">평시</button>
+        <button class="preset-btn" data-time="시간대:심야(00-06)" data-season="계절:겨울" data-humidity="22" data-wind="4" type="button">심야 취약</button>
+        <button class="preset-btn" data-time="시간대:심야(00-06)" data-season="계절:겨울" data-humidity="20" data-wind="12" type="button">건조·강풍</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 우상단 미니 컨트롤 -->
+  <div class="floating-controls">
+    <button id="btn-open-pcy-modal" class="icon-pill pcy-pill" type="button">🧮 PCY 리포트</button>
+    <button id="btn-toggle-stations" class="icon-pill active" type="button" title="소방거점 표시 전환">🚒 소방서</button>
+  </div>
+
+  <!-- 하단 줌 안내 배지 -->
+  <div id="zoom-hint" class="zoom-hint hidden">
+    지도를 확대(줌 16 이상)하면 현재 화면의 브이월드 건물과 PCY 화재 위험도가 자동으로 표시됩니다.
+  </div>
+
+  <!-- 우측 건물 상세 정보 카드 (클릭 시 표시) -->
+  <aside id="info-card" class="info-card hidden" aria-label="선택 건물 상세 정보">
+    <div class="info-head">
+      <div class="info-title-wrap">
+        <div class="info-badges">
+          <span id="ic-sub" class="ic-sub">-</span>
+          <span id="ic-grade" class="ic-grade">-</span>
+        </div>
+        <h2 id="ic-name">건물명</h2>
+        <p id="ic-addr" class="ic-addr">-</p>
+      </div>
+      <div class="info-head-right">
+        <div id="ic-score-box" class="ic-score-box">
+          <strong id="ic-score">0</strong>
+          <span>/ 100</span>
+        </div>
+        <button id="btn-close-info" class="close-btn" type="button" aria-label="닫기">✕</button>
+      </div>
+    </div>
+
+    <div id="ic-split" class="ic-split">물리·공간 0점 + PCY +0점</div>
+
+    <div id="ic-poi-section" class="ic-section hidden">
+      <h3>🔥 입점 화기 취급 업소 (브이월드 POI)</h3>
+      <div id="ic-poi-box" class="poi-box"></div>
+    </div>
+
+    <div class="ic-section">
+      <h3>발동된 PCY (k=2) 복합 위험 규칙</h3>
+      <div id="ic-pcy-rules" class="pcy-rule-list"></div>
+    </div>
+
+    <div class="ic-section ai-checklist-section">
+      <div class="ai-sec-head">
+        <h3>✨ Solar AI 맞춤 체크리스트</h3>
+        <button id="btn-gen-ai-checklist" class="ai-gen-btn" type="button">체크리스트 생성</button>
+      </div>
+      <div id="ic-ai-result" class="ai-result">
+        <p class="muted-note">버튼을 누르면 위 분석 결과를 바탕으로 Solar AI가 맞춤 예방 브리핑과 체크리스트를 생성합니다.</p>
+      </div>
+    </div>
+
+    <div class="ic-section">
+      <h3>건축물 · 소방 속성</h3>
+      <dl id="ic-list" class="info-list"></dl>
+    </div>
+  </aside>
+
+  <!-- PCY (k=2) 분석 리포트 모달 -->
+  <div id="pcy-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pcy-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="pcy-modal-title">🧮 PCY 단독 (k=2) 복합 화재 위험 쌍 마이닝 리포트</h2>
+        <button id="btn-close-pcy-modal" class="close-btn" type="button" aria-label="리포트 닫기">✕</button>
+      </div>
+      <div class="modal-body" id="pcy-modal-body">
+        <p class="muted-note">PCY 분석 데이터를 불러오는 중...</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="static/app.js"></script>
+</body>
+</html>
