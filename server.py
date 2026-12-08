@@ -2,6 +2,7 @@
 
 - 정적 HTML/CSS/JS 및 GeoJSON 파일을 UTF-8과 CORS 헤더로 서빙
 - 서버 측 .env의 VWORLD_API_KEY를 안전하게 프록시하여 전국 건물(GIS건물통합정보), 장소/주소 검색, 공식 배경지도 타일 제공
+- `--demo`: 브이월드 키 없이 저장된 조치원읍 스냅샷과 공개 배경지도로 실행 (scripts/demo_data.py)
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from scripts import vworld_service  # noqa: E402
+from scripts import demo_data, vworld_service  # noqa: E402
 
 ALLOWED_WMTS_LAYERS = {
     "Base": "png",
@@ -34,6 +35,9 @@ ALLOWED_WMTS_LAYERS = {
 
 class JochiwonRequestHandler(SimpleHTTPRequestHandler):
     """GeoJSON MIME 타입, UTF-8 인코딩 및 브이월드 백엔드 프록시 엔드포인트를 지원하는 핸들러."""
+
+    # True면 브이월드 대신 저장된 조치원읍 데이터를 쓴다 (python server.py --demo)
+    demo_mode = False
 
     extensions_map = {
         **SimpleHTTPRequestHandler.extensions_map,
@@ -87,6 +91,9 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/vworld/status":
+            if self.demo_mode:
+                self._send_json({"configured": True, "demo": True, "center": demo_data.DEMO_CENTER})
+                return
             key, domain = vworld_service.load_vworld_config()
             self._send_json({"configured": bool(key), "domain": domain})
             return
@@ -97,7 +104,10 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"items": []})
                 return
             try:
-                items = vworld_service.search_vworld_places(q, size=8)
+                if self.demo_mode:
+                    items = demo_data.search_demo_places(q, size=8)
+                else:
+                    items = vworld_service.search_vworld_places(q, size=8)
                 self._send_json({"items": items})
             except Exception as exc:
                 self._send_json({"error": str(exc), "items": []}, status=502)
@@ -123,7 +133,10 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 return
 
             try:
-                result = vworld_service.get_viewport_dataset(min_lon, min_lat, max_lon, max_lat)
+                if self.demo_mode:
+                    result = demo_data.get_demo_viewport(min_lon, min_lat, max_lon, max_lat)
+                else:
+                    result = vworld_service.get_viewport_dataset(min_lon, min_lat, max_lon, max_lat)
                 self._send_json(result)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=502)
@@ -136,6 +149,17 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 _, _, _, layer, z_s, y_s, x_s = segs
                 x_clean = x_s.split(".")[0]
                 if layer in ALLOWED_WMTS_LAYERS and z_s.isdigit() and y_s.isdigit() and x_clean.isdigit():
+                    if self.demo_mode:
+                        target = demo_data.tile_redirect_url(layer, z_s, y_s, x_clean)
+                        if not target:
+                            self.send_error(404, "No demo tile layer")
+                            return
+                        self._custom_cache = True
+                        self.send_response(302)
+                        self.send_header("Location", target)
+                        self.send_header("Cache-Control", "public, max-age=86400")
+                        self.end_headers()
+                        return
                     key, _ = vworld_service.load_vworld_config()
                     if not key:
                         self.send_error(503, "VWORLD_API_KEY not configured")
@@ -169,10 +193,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="조치원읍 및 전국 브이월드 화재 위험도 지도 웹 서버")
     parser.add_argument("--host", default="127.0.0.1", help="바인딩 호스트 (기본: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="포트 번호 (기본: 8000)")
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="브이월드 키 없이 저장된 조치원읍 건물 데이터와 공개 배경지도로 실행",
+    )
     args = parser.parse_args()
 
     key, _ = vworld_service.load_vworld_config()
     vworld_state = "활성화됨 (.env 키 감지)" if key else "미설정"
+    if args.demo:
+        JochiwonRequestHandler.demo_mode = True
+        vworld_state = "데모 모드 (키 없이 저장된 조치원읍 데이터 사용)"
+    elif not key:
+        print("⚠️ VWORLD_API_KEY가 없어 건물을 불러올 수 없습니다. 키 없이 보려면: python server.py --demo")
 
     handler = partial(JochiwonRequestHandler, directory=str(ROOT_DIR))
     server = ThreadingHTTPServer((args.host, args.port), handler)

@@ -27,6 +27,18 @@ python server.py
 
 브라우저에서 **`http://localhost:8000`** 으로 접속하세요.
 
+### 1-1. 브이월드 키 없이 보기 (데모 모드)
+
+```powershell
+python server.py --demo
+```
+
+`.env`에 `VWORLD_API_KEY`가 없어도 지도가 뜹니다. 브이월드 대신 레포에 저장된 조치원읍 건물 스냅샷(`data/jochiwon_buildings.geojson`, 8,490동)과 소방 거점(`data/jochiwon_infra.geojson`)을 화면 영역만큼 잘라 보여주고, 시작하면 조치원읍으로 바로 이동합니다.
+
+- **같은 것:** 건물 속성, 종합 위험도, PCY 규칙, 인명피해 결정 트리, 계절 × 시간대 표, 번짐 위험(화면 안 건물로 다시 계산), 실시간 날씨(Open-Meteo, 키 불필요)
+- **다른 것:** 조치원읍 밖은 건물이 없습니다. 배경지도는 공개 지도(CARTO, 위성은 Esri)이고, 검색은 리 이름·건물명·주소만 찾습니다. 화기 취급 업소(POI)는 브이월드 검색이 필요해서 비어 있습니다.
+- 코드는 `scripts/demo_data.py`, 전환은 `server.py`의 `--demo` 옵션입니다.
+
 ---
 
 ## 2. 주요 구현 기능

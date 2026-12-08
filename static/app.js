@@ -484,7 +484,9 @@
     const features = state.currentBuildings?.features || [];
     const total = features.length;
     if (total === 0) {
-      el.statusText.textContent = "표시된 건물 없음";
+      el.statusText.textContent = state.demo
+        ? "데모 모드: 저장된 데이터는 조치원읍뿐이에요. 조치원읍으로 이동해 주세요."
+        : "표시된 건물 없음";
       return;
     }
     let sum = 0;
@@ -498,7 +500,7 @@
     const secLabel = fromCache ? "캐시" : `${state.currentMeta?.elapsed_sec ?? "-"}초`;
     const poiCnt = state.currentMeta?.fire_poi_total || 0;
     const poiPart = poiCnt > 0 ? ` · 화기업소 ${poiCnt.toLocaleString()}곳` : "";
-    el.statusText.textContent = `현재 화면 ${total.toLocaleString()}동 (${secLabel}) · 평균 ${avg}점 · 위험·경고 ${high.toLocaleString()}동${poiPart}`;
+    el.statusText.textContent = `${state.demo ? "데모(저장된 조치원읍 데이터) · " : ""}현재 화면 ${total.toLocaleString()}동 (${secLabel}) · 평균 ${avg}점 · 위험·경고 ${high.toLocaleString()}동${poiPart}`;
   }
 
   const shortSlot = (item) => String(item || "").replace(/^계절:|^시간대:/, "");
@@ -1213,9 +1215,31 @@
     map.on("zoomend", restyleAll);
   }
 
+  // python server.py --demo 로 실행했으면 조치원읍으로 이동하고 배경지도 출처를 바꾼다.
+  async function applyDemoModeIfEnabled() {
+    try {
+      const resp = await fetch("/api/vworld/status");
+      const st = resp.ok ? await resp.json() : null;
+      if (!st || !st.demo) return;
+      state.demo = true;
+      document.body.classList.add("demo-mode");
+      el.searchInput.placeholder = "데모: 조치원읍 리 이름·건물명·주소 검색 (예: 원리, 침산리, 행복10길)";
+      const demoAttr = '데모 배경지도 &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; CARTO, 위성 &copy; Esri';
+      map.attributionControl.removeAttribution(BASEMAPS.vworld_base.attribution);
+      map.attributionControl.removeAttribution(BASEMAPS.vworld_hybrid.attribution);
+      map.attributionControl.addAttribution(demoAttr);
+      BASEMAPS.vworld_base.attribution = "";
+      BASEMAPS.vworld_hybrid.attribution = "";
+      if (st.center) map.setView([st.center.lat, st.center.lon], st.center.zoom || 17);
+    } catch {
+      // 상태 확인에 실패하면 평소처럼 브이월드 모드로 둔다.
+    }
+  }
+
   async function init() {
     bindEvents();
     updateEnvUiSync();
+    await applyDemoModeIfEnabled();
     await Promise.all([
       (async () => {
         try {
