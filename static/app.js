@@ -185,8 +185,20 @@
       ? props.static_basket
       : synthesizeFallbackBasket(props);
     const humItem = getHumidityBasketItem();
-    const key = `${staticItems.join("|")}#${state.timeItem}#${state.seasonItem}#${humItem}`;
-    return { key, staticItems, humItem };
+    const areaItem = floorAreaItem(props);
+    const key = `${staticItems.join("|")}#${state.timeItem}#${state.seasonItem}#${humItem}#${areaItem}`;
+    return { key, staticItems, humItem, areaItem };
+  }
+
+  // 연면적 구간: 인명피해 결정 트리만 쓰는 품목 (PCY 규칙에는 없음).
+  // 경계는 scripts/mine_pcy_rules.py의 FLOOR_AREA_BINS와 같아야 한다.
+  function floorAreaItem(props) {
+    const a = Number(props.total_area_m2);
+    if (!Number.isFinite(a) || a <= 0) return "";
+    if (a < 100) return "연면적:100㎡미만";
+    if (a < 330) return "연면적:100-330㎡";
+    if (a < 1000) return "연면적:330-1000㎡";
+    return "연면적:1000㎡이상";
   }
 
   function matchBuildingPcy(props) {
@@ -234,9 +246,9 @@
   function predictCasualty(props) {
     const model = state.casualtyTree;
     if (!model || !model.tree) return null;
-    const { key, staticItems, humItem } = getBuildingBasket(props);
+    const { key, staticItems, humItem, areaItem } = getBuildingBasket(props);
     if (state.casualtyCache.has(key)) return state.casualtyCache.get(key);
-    const res = walkCasualtyTree(new Set([...staticItems, state.timeItem, state.seasonItem, humItem]));
+    const res = walkCasualtyTree(new Set([...staticItems, state.timeItem, state.seasonItem, humItem, areaItem]));
     state.casualtyCache.set(key, res);
     return res;
   }
@@ -247,8 +259,8 @@
     const model = state.casualtyTree;
     const sw = model?.slot_weights;
     if (!model || !model.tree || !sw) return null;
-    const { staticItems, humItem } = getBuildingBasket(props);
-    const key = `${staticItems.join("|")}#${humItem}`;
+    const { staticItems, humItem, areaItem } = getBuildingBasket(props);
+    const key = `${staticItems.join("|")}#${humItem}#${areaItem}`;
     if (state.casualtyAnnualCache.has(key)) return state.casualtyAnnualCache.get(key);
 
     const place = staticItems.find((it) => it.startsWith("장소대:"));
@@ -259,7 +271,7 @@
     sw.seasons.forEach((season, i) => {
       const row = [];
       sw.times.forEach((time, j) => {
-        const leaf = walkCasualtyTree(new Set([...staticItems, time, season, humItem]));
+        const leaf = walkCasualtyTree(new Set([...staticItems, time, season, humItem, areaItem]));
         const cell = { season, time, lift: leaf.lift, rate: leaf.rate, n: leaf.n, weight: wInfo.weights[i][j] };
         avgRate += cell.weight * leaf.rate;
         if (!best || cell.lift > best.lift) best = cell;
@@ -877,7 +889,7 @@
     const ct = state.casualtyTree;
     const cLeaf = ct?.leaves?.[0];
     const casHtml = ct
-      ? `<p class="muted-note"><strong>지도의 인명피해 위험은 결정 트리로 계산합니다.</strong> 위 표에서 인명피해는 트리(AUC ${auc(v.targets.casualty?.tree?.auc)})가 지도 PCY 점수(${auc(v.targets.casualty?.pcy?.auc)})보다 잘 맞혀서, 같은 설정(깊이 ${ct.max_depth}, 잎 최소 ${ct.min_leaf}건)으로 ${ct.train_years?.[0]}-${ct.train_years?.[1]}년 건축물 화재 ${ct.n_train.toLocaleString()}건 전체를 다시 학습했습니다 (잎 ${ct.n_leaves}개).${cLeaf ? ` 인명피해가 가장 잦은 잎: <strong>${cLeaf.conditions.map((c) => c.replace("NOT ", "≠ ")).join(" · ")}</strong> — ${cLeaf.n.toLocaleString()}건 중 ${pct(cLeaf.rate)} (평균의 ${cLeaf.lift}배)` : ""}</p>`
+      ? `<p class="muted-note"><strong>지도의 인명피해 위험은 결정 트리로 계산합니다.</strong> 위 표에서 인명피해는 트리(AUC ${auc(v.targets.casualty?.tree?.auc)})가 지도 PCY 점수(${auc(v.targets.casualty?.pcy?.auc)})보다 잘 맞혀서, 같은 설정(깊이 ${ct.max_depth}, 잎 최소 ${ct.min_leaf}건, 장바구니 + 연면적 구간)으로 ${ct.train_years?.[0]}-${ct.train_years?.[1]}년 건축물 화재 ${ct.n_train.toLocaleString()}건 전체를 다시 학습했습니다 (잎 ${ct.n_leaves}개).${cLeaf ? ` 인명피해가 가장 잦은 잎: <strong>${cLeaf.conditions.map((c) => c.replace("NOT ", "≠ ")).join(" · ")}</strong> — ${cLeaf.n.toLocaleString()}건 중 ${pct(cLeaf.rate)} (평균의 ${cLeaf.lift}배)` : ""}</p>`
       : "";
     return `
       <h3>4. 시간 분할 검증 (${v.train_years[0]}-${v.train_years[v.train_years.length - 1]} 학습 → ${v.test_years[0]}-${v.test_years[v.test_years.length - 1]} 시험)</h3>
@@ -887,7 +899,7 @@
         </thead>
         <tbody>${rows}</tbody>
       </table>
-      <p class="muted-note">AUC 0.5는 무작위, 1.0은 완벽입니다. 앞 4년 화재만으로 규칙(${v.rule_count_train}개)과 결정 트리(깊이 ${prop?.tree?.max_depth ?? "-"})를 만들고 뒤 2년 화재에 적용했습니다. 물리·공간 40점과 기상 보정은 화재 기록에 값이 없어 검증에서 빠졌습니다.</p>
+      <p class="muted-note">AUC 0.5는 무작위, 1.0은 완벽입니다. 앞 4년 화재만으로 규칙(${v.rule_count_train}개)과 결정 트리(재산피해 깊이 ${prop?.tree?.max_depth ?? "-"}, 인명피해 깊이 ${v.targets.casualty?.tree?.max_depth ?? "-"} + 연면적)를 만들고 뒤 2년 화재에 적용했습니다. 물리·공간 40점과 기상 보정은 화재 기록에 값이 없어 검증에서 빠졌습니다.</p>
       ${leafHtml}
       ${casHtml}
     `;

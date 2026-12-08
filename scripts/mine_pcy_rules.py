@@ -169,6 +169,25 @@ def iter_nfds_rows(nfds_path: Path) -> Iterator[dict[str, str]]:
                 yield row
 
 
+# 연면적 구간 (인명피해 결정 트리 전용 품목, PCY 규칙에는 쓰지 않는다). app.js floorAreaItem()과 같은 경계
+FLOOR_AREA_BINS: tuple[tuple[float, str], ...] = (
+    (100.0, "연면적:100㎡미만"),
+    (330.0, "연면적:100-330㎡"),
+    (1000.0, "연면적:330-1000㎡"),
+)
+FLOOR_AREA_TOP = "연면적:1000㎡이상"
+
+
+def floor_area_item(gfa: float | None) -> str | None:
+    """연면적(㎡)을 구간 품목으로 바꾼다. 값이 없으면 None."""
+    if gfa is None or gfa <= 0:
+        return None
+    for upper, label in FLOOR_AREA_BINS:
+        if gfa < upper:
+            return label
+    return FLOOR_AREA_TOP
+
+
 def build_pre_fire_basket(row: dict[str, str]) -> set[str]:
     """CSV 한 행에서 지도 건물·환경과 매칭 가능한 사전 관측 아이템 장바구니를 생성한다."""
     items: set[str] = set()
@@ -424,6 +443,7 @@ def load_records(
                 "place_m": place_m,
                 "cause": "" if cause in SKIP_VALUES else cause,
                 "spread": "" if spread in SKIP_VALUES else spread,
+                "area_item": floor_area_item(to_float(col(row, "BLDG_GFA", "연면적(㎡)"))),
             }
         )
         if extra is not None:

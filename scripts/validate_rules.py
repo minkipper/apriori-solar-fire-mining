@@ -21,7 +21,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mine_pcy_rules as miner  # noqa: E402
 from decision_tree import (  # noqa: E402
+    CASUALTY_MAX_DEPTH,
     DEFAULT_MAX_DEPTH,
+    casualty_basket,
     DEFAULT_MIN_LEAF,
     fit_tree,
     leaf_paths,
@@ -38,7 +40,8 @@ PCY_TOP_POINTS = 45.0
 MULTI_RULE_WEIGHT = 2.5
 MULTI_RULE_CAP = 12.0
 
-# 결정 트리 설정 (과적합을 막기 위해 얕게, 잎에 최소 300건). 지도용 트리(train_casualty_tree.py)와 같은 값
+# 결정 트리 설정 (과적합을 막기 위해 얕게, 잎에 최소 300건).
+# 재산피해 트리는 비교용 기준선(깊이 4, PCY 장바구니). 인명피해 트리는 지도용(train_casualty_tree.py)과 같은 설정.
 TREE_MAX_DEPTH = DEFAULT_MAX_DEPTH
 TREE_MIN_LEAF = DEFAULT_MIN_LEAF
 
@@ -144,33 +147,43 @@ def main() -> None:
     matched_share = sum(1 for s in pcy_scores if s > 0) / len(test)
 
     print("[4/4] 결정 트리 학습·평가 ...")
-    vocab = sorted({i for r in train for i in r["basket"]})
-    feature_bits = [0] * len(vocab)
-    index = {item: k for k, item in enumerate(vocab)}
-    for row_i, r in enumerate(train):
-        bit = 1 << row_i
-        for item in r["basket"]:
-            feature_bits[index[item]] |= bit
     all_bits = (1 << len(train)) - 1
 
     targets: dict[str, Any] = {}
     for key, name in (("property", "대형 재산피해"), ("casualty", "인명피해")):
+        # 인명피해 트리만 연면적 품목을 더 보고 더 깊다 (지도와 같은 설정)
+        if key == "casualty":
+            train_b = [casualty_basket(r) for r in train]
+            test_b = [casualty_basket(r) for r in test]
+            depth = CASUALTY_MAX_DEPTH
+        else:
+            train_b = [r["basket"] for r in train]
+            test_b = [r["basket"] for r in test]
+            depth = TREE_MAX_DEPTH
+        vocab = sorted({i for b in train_b for i in b})
+        index = {item: k for k, item in enumerate(vocab)}
+        feature_bits = [0] * len(vocab)
+        for row_i, b in enumerate(train_b):
+            bit = 1 << row_i
+            for item in b:
+                feature_bits[index[item]] |= bit
+
         y = labels[key]
         base = sum(y) / len(y)
         label_bits = 0
         for row_i, flag in enumerate(train_labels[key]):
             if flag:
                 label_bits |= 1 << row_i
-        tree = fit_tree(feature_bits, label_bits, all_bits)
-        tree_scores = [predict(tree, r["basket"], vocab) for r in test]
+        tree = fit_tree(feature_bits, label_bits, all_bits, max_depth=depth)
+        tree_scores = [predict(tree, b, vocab) for b in test_b]
         lift_key = "lift_prop" if key == "property" else "lift_cas"
         split_scores = [pcy_points(r["basket"], rules, coef, lift_key) for r in test]
 
         # 학습 기간 기준 위험도가 높은 잎 5개를 시험 기간 비율과 함께 기록
         leaves = []
         for path, leaf in leaf_paths(tree, vocab):
-            in_test = [yy for r, yy in zip(test, y) if all(
-                (c[4:] not in r["basket"]) if c.startswith("NOT ") else (c in r["basket"]) for c in path
+            in_test = [yy for b, yy in zip(test_b, y) if all(
+                (c[4:] not in b) if c.startswith("NOT ") else (c in b) for c in path
             )]
             leaves.append(
                 {
@@ -192,7 +205,7 @@ def main() -> None:
             "pcy_target_only": summarize(split_scores, y, base),
             "tree": {
                 **summarize(tree_scores, y, base),
-                "max_depth": TREE_MAX_DEPTH,
+                "max_depth": depth,
                 "min_leaf": TREE_MIN_LEAF,
                 "n_nodes": tree_size(tree),
                 "top_leaves": leaves[:5],

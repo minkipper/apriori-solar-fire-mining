@@ -120,72 +120,79 @@
         "top10_lift": 1.88
       },
       "tree": {
-        "auc": 0.6139,
-        "top10_hit_rate": 0.1077,
-        "top10_lift": 1.87,
-        "max_depth": 4,
+        "auc": 0.6257,
+        "top10_hit_rate": 0.1137,
+        "top10_lift": 1.97,
+        "max_depth": 6,
         "min_leaf": 300,
-        "n_nodes": 31,
+        "n_nodes": 99,
         "top_leaves": [
           {
             "conditions": [
               "장소대:주거",
               "시간대:심야(00-06)",
               "NOT 계절:여름",
-              "구조(기둥벽):벽돌조"
+              "구조(기둥벽):벽돌조",
+              "연면적:100-330㎡"
             ],
-            "n_train": 699,
-            "rate_train": 0.1488,
-            "n_test": 257,
-            "rate_test": 0.1673
+            "n_train": 399,
+            "rate_train": 0.1679,
+            "n_test": 158,
+            "rate_test": 0.2215
           },
           {
             "conditions": [
               "장소대:주거",
               "시간대:심야(00-06)",
               "NOT 계절:여름",
-              "NOT 구조(기둥벽):벽돌조"
-            ],
-            "n_train": 4099,
-            "rate_train": 0.1173,
-            "n_test": 2081,
-            "rate_test": 0.1221
-          },
-          {
-            "conditions": [
-              "장소대:주거",
-              "시간대:심야(00-06)",
-              "계절:여름",
-              "NOT 장소중:단독주택"
-            ],
-            "n_train": 790,
-            "rate_train": 0.1101,
-            "n_test": 369,
-            "rate_test": 0.1247
-          },
-          {
-            "conditions": [
-              "장소대:주거",
-              "시간대:심야(00-06)",
-              "계절:여름",
-              "장소중:단독주택"
-            ],
-            "n_train": 682,
-            "rate_train": 0.088,
-            "n_test": 293,
-            "rate_test": 0.1058
-          },
-          {
-            "conditions": [
-              "장소대:주거",
-              "NOT 시간대:심야(00-06)",
-              "NOT 계절:여름",
+              "NOT 구조(기둥벽):벽돌조",
+              "건물규모:중층(3~5)",
               "계절:겨울"
             ],
-            "n_train": 10321,
-            "rate_train": 0.0794,
-            "n_test": 5089,
-            "rate_test": 0.0817
+            "n_train": 467,
+            "rate_train": 0.1542,
+            "n_test": 241,
+            "rate_test": 0.1494
+          },
+          {
+            "conditions": [
+              "장소대:주거",
+              "시간대:심야(00-06)",
+              "계절:여름",
+              "NOT 장소중:단독주택",
+              "NOT 건물규모:고층(6+)"
+            ],
+            "n_train": 301,
+            "rate_train": 0.1429,
+            "n_test": 136,
+            "rate_test": 0.1691
+          },
+          {
+            "conditions": [
+              "장소대:주거",
+              "시간대:심야(00-06)",
+              "NOT 계절:여름",
+              "NOT 구조(기둥벽):벽돌조",
+              "NOT 건물규모:중층(3~5)",
+              "계절:봄"
+            ],
+            "n_train": 839,
+            "rate_train": 0.1275,
+            "n_test": 398,
+            "rate_test": 0.1106
+          },
+          {
+            "conditions": [
+              "장소대:주거",
+              "시간대:심야(00-06)",
+              "NOT 계절:여름",
+              "구조(기둥벽):벽돌조",
+              "NOT 연면적:100-330㎡"
+            ],
+            "n_train": 300,
+            "rate_train": 0.1233,
+            "n_test": 99,
+            "rate_test": 0.0808
           }
         ]
       }

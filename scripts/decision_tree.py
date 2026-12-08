@@ -14,6 +14,18 @@ from typing import Any, Iterable, Sequence
 DEFAULT_MAX_DEPTH = 4
 DEFAULT_MIN_LEAF = 300
 
+# 지도의 인명피해 트리: 깊이 6 + 연면적 품목 (tree_experiment.py 결과로 정함).
+# 깊이 4는 주거 건물이 받을 수 있는 점수가 8가지뿐이라 연중 지도가 '주거 vs 비주거'로만 갈렸다.
+CASUALTY_MAX_DEPTH = 6
+
+
+def casualty_basket(record: dict[str, Any]) -> set[str]:
+    """인명피해 트리가 보는 장바구니 = PCY 장바구니 + 연면적 구간(있으면)."""
+    basket = set(record["basket"])
+    if record.get("area_item"):
+        basket.add(record["area_item"])
+    return basket
+
 
 def gini(pos: int, n: int) -> float:
     """두 부류(피해 있음/없음)의 지니 불순도 2p(1-p). 한쪽만 있으면 0, 반반이면 0.5."""

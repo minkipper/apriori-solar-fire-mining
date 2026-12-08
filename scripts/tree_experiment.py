@@ -37,9 +37,9 @@ def _f(row: dict, key: str) -> float | None:
 def extra_items(row: dict) -> dict[str, set[str]]:
     """원본 행에서 추가 품목을 묶음별로 만든다."""
     a: set[str] = set()
-    gfa = _f(row, "BLDG_GFA")
-    if gfa is not None and gfa > 0:
-        a.add("연면적:" + ("100㎡미만" if gfa < 100 else "100-330㎡" if gfa < 330 else "330-1000㎡" if gfa < 1000 else "1000㎡이상"))
+    area = miner.floor_area_item(_f(row, "BLDG_GFA"))
+    if area:
+        a.add(area)
     ug = _f(row, "UDGD_NOFL")
     if ug is not None:
         a.add("지하층:있음" if ug > 0 else "지하층:없음")

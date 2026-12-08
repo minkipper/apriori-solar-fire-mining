@@ -7,7 +7,7 @@
 - 그래서 지도는 재산피해 위험은 PCY 규칙으로, 인명피해 위험은 이 트리로 따로 보여준다.
 
 절차
-1. 검증과 같은 설정(깊이 4, 잎 최소 300건)으로, 이번에는 2020-2025년 건축물 화재 전체를 학습한다.
+1. 검증과 같은 설정(깊이 6, 잎 최소 300건, 장바구니 + 연면적 구간)으로, 이번에는 2020-2025년 건축물 화재 전체를 학습한다.
    (검증으로 방법의 성능을 확인한 뒤, 지도에는 데이터를 다 쓴 모델을 쓰는 일반적인 순서)
 2. 정답은 '인명피해(사상자) 1명 이상'인 화재다.
 3. 트리를 중첩 JSON으로 저장하고, 잎마다 조건·건수·피해 비율·평균 대비 배수를 함께 남긴다.
@@ -25,8 +25,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mine_pcy_rules as miner  # noqa: E402
 from decision_tree import (  # noqa: E402
-    DEFAULT_MAX_DEPTH,
+    CASUALTY_MAX_DEPTH,
     DEFAULT_MIN_LEAF,
+    casualty_basket,
     encode,
     fit_tree,
     leaf_paths,
@@ -84,15 +85,15 @@ def main() -> None:
     print(f"[1/3] 소방청 데이터 로딩: {nfds_path}")
     _, records = miner.load_records(nfds_path)
     years = sorted({r["year"] for r in records if r["year"]})
-    baskets = [r["basket"] for r in records]
+    baskets = [casualty_basket(r) for r in records]
     labels = [r["cas"] > 0 for r in records]
     n_pos = sum(labels)
     base_rate = n_pos / len(records)
     print(f"      건축물 화재 {len(records):,}건, 인명피해 화재 {n_pos:,}건 (평균 {base_rate:.2%})")
 
-    print(f"[2/3] 결정 트리 학습 (깊이 {DEFAULT_MAX_DEPTH}, 잎 최소 {DEFAULT_MIN_LEAF}건) ...")
+    print(f"[2/3] 결정 트리 학습 (깊이 {CASUALTY_MAX_DEPTH}, 잎 최소 {DEFAULT_MIN_LEAF}건, 장바구니 + 연면적) ...")
     vocab, feature_bits, label_bits, all_bits = encode(baskets, labels)
-    tree = fit_tree(feature_bits, label_bits, all_bits)
+    tree = fit_tree(feature_bits, label_bits, all_bits, max_depth=CASUALTY_MAX_DEPTH)
 
     leaves = []
     for path, leaf in leaf_paths(tree, vocab):
@@ -133,7 +134,8 @@ def main() -> None:
         "n_train": len(records),
         "n_positive": n_pos,
         "base_rate": round(base_rate, 4),
-        "max_depth": DEFAULT_MAX_DEPTH,
+        "max_depth": CASUALTY_MAX_DEPTH,
+        "extra_items": "PCY 장바구니 + 연면적 구간(연면적:100㎡미만 / 100-330㎡ / 330-1000㎡ / 1000㎡이상)",
         "min_leaf": DEFAULT_MIN_LEAF,
         "n_nodes": tree_size(tree),
         "n_leaves": len(leaves),
