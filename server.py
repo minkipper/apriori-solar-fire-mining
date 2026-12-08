@@ -22,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from scripts import demo_data, heat_service, vworld_service  # noqa: E402
+from scripts import alert_service, demo_data, heat_service, vworld_service  # noqa: E402
 
 ALLOWED_WMTS_LAYERS = {
     "Base": "png",
@@ -50,7 +50,7 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
 
     def end_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         if not getattr(self, "_custom_cache", False):
             self.send_header("Cache-Control", "no-store")
@@ -97,6 +97,15 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(heat_service.get_overview(date))
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=502)
+            return
+
+        if path == "/api/alerts":
+            # 알림 초안 목록: 폭염 단계 '주의' 이상인 시도·날짜마다 초안 (scripts/alert_service.py)
+            date = (qs.get("date", [""])[0] or "").strip() or None
+            try:
+                self._send_json({"alerts": alert_service.build_drafts(heat_service.get_overview(date))})
+            except Exception as exc:
+                self._send_json({"error": str(exc), "alerts": []}, status=502)
             return
 
         if path == "/api/vworld/status":
@@ -196,6 +205,19 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                         return
 
         super().do_GET()
+
+
+    def do_POST(self) -> None:
+        # 담당자 결정: POST /api/alerts/decide  {"id": ..., "status": "approved"|"dismissed"|"draft", "text": ...}
+        if urllib.parse.urlparse(self.path).path != "/api/alerts/decide":
+            self.send_error(404)
+            return
+        try:
+            length = min(int(self.headers.get("Content-Length") or 0), 20000)
+            body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            self._send_json(alert_service.decide(str(body.get("id", "")), str(body.get("status", "")), body.get("text")))
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._send_json({"error": str(exc)}, status=400)
 
 
 def main() -> None:

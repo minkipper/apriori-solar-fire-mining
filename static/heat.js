@@ -88,20 +88,72 @@
       <p class="heat-summary"><strong>${when}</strong> 기준: ${summary}</p>
       <div class="heat-legend">${legend}</div>
       ${noTemp}
+      <div id="heat-alerts" class="heat-alerts"></div>
       ${data.regions.map((r) => regionHtml(r, data.mode)).join("")}
       <p class="heat-note">${esc(data.note)} 환자 데이터: ${esc(data.source.cases || "")} ${Array.isArray(data.source.years) ? data.source.years.join("-") : ""}년 ${data.source.n_cases ? data.source.n_cases.toLocaleString() + "명" : ""}. 기온: ${esc(data.source.weather)}.</p>`;
   }
 
+  // 알림 초안: '주의' 이상 시도마다 초안 → 담당자가 승인/보류 (서버: /api/alerts, scripts/alert_service.py)
+  const STATUS_LABEL = { draft: "초안", approved: "승인됨", dismissed: "보류" };
+
+  function alertHtml(a) {
+    return `<details class="alert-item status-${a.status}" data-id="${esc(a.id)}">
+      <summary>${badge(a.level)} <strong>${esc(a.sido)}</strong> ${esc(a.date)} · ${a.tmax.toFixed(1)}° <span class="alert-status">${STATUS_LABEL[a.status] || a.status}</span></summary>
+      <textarea rows="7" ${a.status === "draft" ? "" : "readonly"}>${esc(a.text)}</textarea>
+      <div class="alert-actions">
+        ${a.status === "draft"
+          ? `<button type="button" class="btn-primary" data-decide="approved">승인</button><button type="button" class="link-btn" data-decide="dismissed">보류</button>`
+          : `<span class="muted">${STATUS_LABEL[a.status]} · ${esc(a.decided_at || "")}</span><button type="button" class="link-btn" data-decide="draft">초안으로 되돌리기</button>`}
+      </div>
+    </details>`;
+  }
+
+  async function loadAlerts() {
+    const box = document.getElementById("heat-alerts");
+    if (!box) return;
+    const url = heatMode === "past" ? "/api/alerts?date=hottest" : "/api/alerts";
+    try {
+      const seq = loadSeq;
+      const data = await fetch(url).then((r) => r.json());
+      if (seq !== loadSeq) return;
+      const list = data.alerts || [];
+      const waiting = list.filter((a) => a.status === "draft").length;
+      box.innerHTML = list.length
+        ? `<div class="heat-sub">📣 알림 초안 ${list.length}건 (승인 대기 ${waiting}건) · 승인해야 나가는 예방 안내예요. 실제 발송은 아직 없어요.</div>${list.map(alertHtml).join("")}`
+        : `<div class="heat-sub">📣 알림 초안 없음 ('주의' 33° 이상인 시도가 없어요)</div>`;
+    } catch {
+      box.innerHTML = "";
+    }
+  }
+
+  body.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-decide]");
+    if (!btn) return;
+    const item = btn.closest(".alert-item");
+    const resp = await fetch("/api/alerts/decide", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: item.dataset.id, status: btn.dataset.decide, text: item.querySelector("textarea").value }),
+    });
+    if (resp.ok) loadAlerts();
+  });
+
+  let loadSeq = 0; // 버튼을 빨리 바꿔 누르면 늦게 온 이전 응답이 화면을 덮지 않게
+
   async function load() {
+    const seq = ++loadSeq;
     body.innerHTML = `<p class="muted">시도별 기온과 위험 단계를 불러오는 중...</p>`;
     let url = "/api/heat/overview";
     if (heatMode === "past") url += "?date=hottest"; // 서버가 과거 기록에서 가장 더웠던 날을 고른다
     try {
       const resp = await fetch(url);
       const data = await resp.json();
+      if (seq !== loadSeq) return;
       if (!resp.ok) throw new Error(data.error || "불러오기 실패");
       render(data);
+      loadAlerts();
     } catch (err) {
+      if (seq !== loadSeq) return;
       const hint = heatMode === "forecast" ? " 인터넷 연결을 확인하거나, '가장 더웠던 날'로 과거 기록을 보세요." : "";
       body.innerHTML = `<p class="heat-warn">폭염 정보를 불러오지 못했어요.${hint}<br/><span class="muted">${esc(err.message)}</span></p>`;
     }

@@ -925,3 +925,13 @@ body.hazard-heat #info-card { display: none !important; }
 .heat-patterns .muted, .heat-body .muted { color: #64748b; }
 .heat-warn { font-size: 12px; color: #9a3412; background: #fff7ed; border-radius: 8px; padding: 8px; }
 .heat-note { font-size: 11px; color: #64748b; margin-top: 10px; }
+
+/* 알림 초안 (static/heat.js) */
+.heat-alerts { margin: 6px 0 4px; }
+.alert-item { border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 8px; margin-top: 6px; font-size: 12px; }
+.alert-item summary { cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.alert-item textarea { width: 100%; box-sizing: border-box; margin-top: 6px; font-size: 12px; font-family: inherit; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px; }
+.alert-actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.alert-status { margin-left: auto; font-size: 11px; color: #475569; }
+.alert-item.status-approved { border-color: #86efac; background: #f0fdf4; }
+.alert-item.status-dismissed { opacity: 0.6; }

@@ -4,3 +4,5 @@ __pycache__/
 .DS_Store
 Thumbs.db
 data/fire_2020_2025/
+# 알림 승인 상태 (로컬 전용)
+data/alerts_state.json
