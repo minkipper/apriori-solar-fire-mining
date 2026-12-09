@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>파이어사이트 · 전국 화재 지도</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" onerror="window.__noLeaflet=1">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/" data-link><span class="logo"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#fff" d="M12 2c.6 3.2-1.2 4.7-2.7 6.4C7.7 10.200 6 12 6 14.800 6 18.200 8.700 21 12 21s6-2.800 6-6.200c0-2-.9-3.600-2-4.900-.3 1.500-1 2.400-2 3 .5-3.400-.7-7.500-2-10.900z"/></svg></span><b>파이어사이트</b><span class="brand-sub">화재 조건 점검 지도</span></a>
+  <nav>
+    <a href="/" data-link data-nav="/">전국 지도</a>
+    <a href="/info" data-link data-nav="/info">자료실</a>
+    <a href="/settings" data-link data-nav="/settings">설정</a>
+  </nav>
+  <button id="agentBtn" class="ghost">✦ 분석 에이전트</button>
+</header>
+<div id="loading" class="loading">자료를 불러오는 중입니다. 처음에는 10~20초 걸릴 수 있습니다.</div>
+<main id="app"></main>
+
+<aside id="agent" class="agent" hidden>
+  <div class="agent-h"><b>분석 에이전트</b><button id="agentClose" class="x">×</button></div>
+  <p class="muted small">질문에서 지역·장소·피해 종류·연도를 읽어 실제 분석을 실행합니다. 해석하지 못하면 다시 묻고, 답변에는 적용한 범위를 함께 표시합니다.</p>
+  <div id="agentLog" class="agent-log"></div>
+  <div id="agentEx" class="chips"></div>
+  <form id="agentForm"><input id="agentQ" placeholder="예: 2025년 공동주택 인명피해 패턴 알려줘" autocomplete="off"><button class="primary">보내기</button></form>
+</aside>
+
+<script src="/static/vendor/topojson-client.min.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" onerror="window.__noLeaflet=1"></script>
+<script src="/static/app.js"></script>
+<script src="/static/pages2.js"></script>
+</body>
+</html>
