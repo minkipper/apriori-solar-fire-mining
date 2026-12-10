@@ -15,20 +15,20 @@
     "algorithm": "PCY",
     "max_k": 2,
     "n_buckets": 32771,
-    "c1_items": 50,
-    "l1_frequent_items": 41,
-    "naive_c2_pairs": 820,
-    "bitmap_frequent_buckets": 306,
-    "c2_candidates": 306,
-    "l2_frequent_pairs": 306,
-    "c2_reduction": 0.6268,
-    "l1_pair_buckets_used": 820,
+    "c1_items": 54,
+    "l1_frequent_items": 44,
+    "naive_c2_pairs": 946,
+    "bitmap_frequent_buckets": 390,
+    "c2_candidates": 390,
+    "l2_frequent_pairs": 390,
+    "c2_reduction": 0.5877,
+    "l1_pair_buckets_used": 946,
     "colliding_l1_pairs": 0,
-    "bucket_to_triangular_ratio": 40.0,
-    "seconds": 0.015,
+    "bucket_to_triangular_ratio": 34.6,
+    "seconds": 0.028,
     "min_count": 20
   },
-  "bonferroni_tests": 820,
+  "bonferroni_tests": 946,
   "month_rate": {
     "월:1월": {
       "fires": 187,
@@ -79,7 +79,32 @@
       "vs_average": 0.53
     }
   },
-  "humidity_rate": {},
+  "humidity_rate": {
+    "실효습도:25이하": {
+      "sido_days": 1,
+      "cases": 1,
+      "cases_per_sido_day": 1.0,
+      "vs_average": 11.52
+    },
+    "실효습도:25-35": {
+      "sido_days": 252,
+      "cases": 106,
+      "cases_per_sido_day": 0.42,
+      "vs_average": 4.85
+    },
+    "실효습도:35-50": {
+      "sido_days": 3812,
+      "cases": 896,
+      "cases_per_sido_day": 0.24,
+      "vs_average": 2.71
+    },
+    "실효습도:50초과": {
+      "sido_days": 19208,
+      "cases": 1017,
+      "cases_per_sido_day": 0.05,
+      "vs_average": 0.61
+    }
+  },
   "sido_counts": {
     "경기도": 429,
     "경상북도": 274,
@@ -448,6 +473,66 @@
   "rules": [
     {
       "items": [
+        "시도:경상북도",
+        "실효습도:25-35"
+      ],
+      "count": 35,
+      "support": 0.0173,
+      "lift": 2.43,
+      "conf_a_to_b": 0.128,
+      "conf_b_to_a": 0.33,
+      "p_value": 2.706664401162985e-06
+    },
+    {
+      "items": [
+        "실효습도:25-35",
+        "월:2월"
+      ],
+      "count": 37,
+      "support": 0.0183,
+      "lift": 2.08,
+      "conf_a_to_b": 0.349,
+      "conf_b_to_a": 0.109,
+      "p_value": 4.1506806758098794e-05
+    },
+    {
+      "items": [
+        "시도:전라남도",
+        "실효습도:50초과"
+      ],
+      "count": 145,
+      "support": 0.0718,
+      "lift": 1.78,
+      "conf_a_to_b": 0.895,
+      "conf_b_to_a": 0.143,
+      "p_value": 5.3911427681693774e-11
+    },
+    {
+      "items": [
+        "시도:경상북도",
+        "실효습도:35-50"
+      ],
+      "count": 178,
+      "support": 0.0881,
+      "lift": 1.46,
+      "conf_a_to_b": 0.65,
+      "conf_b_to_a": 0.199,
+      "p_value": 4.073797545700397e-07
+    },
+    {
+      "items": [
+        "시도:충청남도",
+        "실효습도:50초과"
+      ],
+      "count": 165,
+      "support": 0.0817,
+      "lift": 1.46,
+      "conf_a_to_b": 0.737,
+      "conf_b_to_a": 0.162,
+      "p_value": 1.1704599347473683e-06
+    },
+    {
+      "items": [
         "월:3월",
         "피해:1ha이상"
       ],
@@ -457,6 +542,18 @@
       "conf_a_to_b": 0.248,
       "conf_b_to_a": 0.382,
       "p_value": 1.7498289475739194e-05
+    },
+    {
+      "items": [
+        "시도:경상남도",
+        "실효습도:35-50"
+      ],
+      "count": 138,
+      "support": 0.0683,
+      "lift": 1.42,
+      "conf_a_to_b": 0.63,
+      "conf_b_to_a": 0.154,
+      "p_value": 3.513991011619308e-05
     }
   ]
 }
