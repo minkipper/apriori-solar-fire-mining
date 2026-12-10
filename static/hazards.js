@@ -94,7 +94,7 @@
       .join("");
     const noTemp =
       data.hazard === "heat" && !data.has_temperature_rules
-        ? `<p class="hz-warn">기온별 환자 수가 아직 없어요. PC에서 <code>python scripts/fetch_heat_weather.py</code> → <code>python scripts/mine_heat_rules.py</code>를 실행하면 근거 배수가 채워져요.</p>`
+        ? `<p class="hz-warn">체감온도별 환자 수가 아직 없어요. PC에서 <code>python scripts/fetch_heat_weather.py</code> → <code>python scripts/mine_heat_rules.py</code>를 실행하면 근거 배수가 채워져요.</p>`
         : "";
     const src = data.source || {};
     const srcText = [

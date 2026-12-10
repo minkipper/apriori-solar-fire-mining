@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts import alert_service, forecast_hazards as fh, hazard_registry, summarize_landslides  # noqa: E402
+from scripts import alert_service, forecast_hazards as fh, hazard_registry, heat_service, summarize_landslides  # noqa: E402
 from scripts.korea_regions import SIDO_POINTS, normalize_sido  # noqa: E402
 
 DAYS = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"]
@@ -40,6 +40,51 @@ class ThresholdTest(unittest.TestCase):
         for tmin, snow, want in cases:
             raw = make_raw({"temperature_2m_min": [tmin] * 6, "snowfall_sum": [snow] * 6})
             self.assertEqual(fh.eval_cold(day(raw, DAYS[-1])).rank, want, (tmin, snow))
+
+    def test_cold_needs_two_days(self):
+        # -13도가 하루뿐이면(전날 -10, 다음 날 -3) 한파주의보(2일 이상) 대신 관심
+        raw = make_raw({"temperature_2m_min": [-10, -10, -10, -10, -13, -3], "snowfall_sum": [0] * 6})
+        self.assertEqual(fh.eval_cold(day(raw, DAYS[-2])).rank, 1)
+        # 전날도 -12 이하면 주의, 이틀 다 -15 이하면 경고
+        raw = make_raw({"temperature_2m_min": [-3, -3, -3, -16, -16, -3], "snowfall_sum": [0] * 6})
+        self.assertEqual(fh.eval_cold(day(raw, DAYS[-2])).rank, 3)
+        self.assertEqual(fh.eval_cold(day(raw, DAYS[-1])).rank, 0)  # -3도: 전날보다 13도 올랐을 뿐
+
+    def test_cold_sudden_drop(self):
+        # 전날보다 10도 이상 떨어져 3도 이하면 주의, 15도 이상이면 경고 (하루만이어도)
+        for prev, today, want in [(8.0, -3.0, 2), (13.0, -2.0, 3), (15.0, 4.0, 0), (5.0, -4.0, 0)]:
+            raw = make_raw({"temperature_2m_min": [prev] * 5 + [today], "snowfall_sum": [0] * 6})
+            self.assertEqual(fh.eval_cold(day(raw, DAYS[-1])).rank, want, (prev, today))
+
+    def test_heat_uses_feels_like_and_two_days(self):
+        def heat(feels, tmax=None):
+            daily = {"apparent_temperature_max": feels}
+            if tmax:
+                daily["temperature_2m_max"] = tmax
+            return fh.eval_heat(day(make_raw(daily), DAYS[-2]))
+
+        self.assertEqual(heat([30] * 4 + [34, 34]).rank, 2)  # 체감 33 이상 이틀 → 주의
+        self.assertEqual(heat([30] * 4 + [34, 31]).rank, 1)  # 하루뿐 → 관심
+        self.assertEqual(heat([30] * 4 + [36, 35.5]).rank, 3)  # 35 이상 이틀 → 경고
+        self.assertEqual(heat([30] * 4 + [36, 34]).rank, 2)  # 35는 하루, 33은 이틀 → 주의
+        r = heat([30] * 4 + [38.5, 36], [33] * 6)
+        self.assertEqual((r.rank, r.title), (3, "폭염 중대경보급"))  # 체감 38 이상
+        r = fh.eval_heat(day(make_raw({"temperature_2m_max": [34] * 6}), DAYS[-2]))
+        self.assertEqual((r.rank, r.values["basis"]), (2, "기온"))  # 체감온도가 없으면 최고기온으로
+
+    def test_heat_band_names_match_miner(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import mine_heat_rules  # noqa: E402
+
+        for v in (12.0, 30.0, 32.9, 33.0, 34.9, 35.0, 40.0):
+            self.assertEqual(heat_service.band_for(v, "체감"), mine_heat_rules.temp_item(v, "체감"), v)
+
+    def test_dry_needs_two_days(self):
+        # 마지막 날만 크게 마르면(실효습도 35 이하가 하루) 주의가 아니라 관심
+        raw = make_raw({"relative_humidity_2m_mean": [60, 60, 60, 60, 60, 0], "wind_speed_10m_max": [3] * 6})
+        r = fh.eval_dry(day(raw, DAYS[-1]))
+        self.assertLessEqual(r.values["he"], 35)
+        self.assertEqual(r.rank, 1)
 
     def test_cold_title_names_the_cause(self):
         raw = make_raw({"temperature_2m_min": [1.0] * 6, "snowfall_sum": [8.0] * 6})
@@ -93,7 +138,7 @@ class OverviewTest(unittest.TestCase):
     def setUp(self):
         weather = make_raw(
             {
-                "temperature_2m_min": [-3, -3, -3, -3, -13, -16],
+                "temperature_2m_min": [-3, -3, -3, -3, -16, -16],
                 "snowfall_sum": [0, 0, 0, 0, 0, 6],
                 "wind_speed_10m_max": [3] * 6,
                 "wind_gusts_10m_max": [8] * 6,
@@ -122,9 +167,9 @@ class OverviewTest(unittest.TestCase):
     def test_cold_drafts_and_text(self):
         drafts = alert_service.build_drafts(hazard_registry.get_overview("cold"))
         self.assertEqual(len(drafts), 2 * len(SIDO_POINTS))  # 이틀 모두 주의 이상
-        top = drafts[0]
+        top = next(d for d in drafts if d["date"] == DAYS[-1])  # 눈이 오는 마지막 날
         self.assertTrue(top["id"].startswith("cold:"))
-        self.assertIn("[한파 경고", top["text"])  # -16도(경고) + 눈 6cm(주의): 제목은 단계를 정한 한파
+        self.assertIn("[한파 경고", top["text"])  # -16도 이틀(경고) + 눈 6cm(주의): 제목은 단계를 정한 한파
         self.assertIn("월동 장비", top["text"])  # 행동 요령에는 주의 이상인 대설도 들어간다
         self.assertIn("공식 재난문자가 아닌", top["text"])
 

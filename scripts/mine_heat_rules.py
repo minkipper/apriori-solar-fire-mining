@@ -32,27 +32,40 @@ import basket_rules
 import mine_pcy_rules as miner
 
 OUT_PATH = miner.DATA_DIR / "heat_rules_sample.json"
-TMAX_PATH = miner.DATA_DIR / "heat_daily_tmax.json"  # fetch_heat_weather.py가 만든 시도별 하루 최고기온
+TMAX_PATH = miner.DATA_DIR / "heat_daily_tmax.json"  # fetch_heat_weather.py가 만든 시도별 하루 최고 체감온도·최고기온
 
-# 최고기온 구간. 33도는 폭염주의보, 35도는 폭염경보 기준 (일 최고 체감온도 기준이지만 시험용으로 기온에 맞춤)
-TEMP_BANDS: tuple[tuple[float, str], ...] = ((30.0, "기온:30도미만"), (33.0, "기온:30-33도"), (35.0, "기온:33-35도"))
-TEMP_TOP = "기온:35도이상"
+# 온도 구간 경계. 33도는 폭염주의보, 35도는 폭염경보 기준 (일 최고 체감온도). 30도는 '관심' 자체 기준.
+# heat_service.band_for와 같은 경계·이름이어야 한다 (tests/test_hazards.py가 확인)
+TEMP_EDGES = (30, 33, 35)
 
 
-def temp_item(tmax: float | None) -> str | None:
-    if tmax is None:
+def temp_item(value: float | None, prefix: str = "체감") -> str | None:
+    """온도 → 품목 이름 ('체감:33-35도'). 옛 파일(체감온도 없음)은 prefix '기온'으로 최고기온을 쓴다."""
+    if value is None:
         return None
-    for upper, label in TEMP_BANDS:
-        if tmax < upper:
-            return label
-    return TEMP_TOP
+    lo, mid, hi = TEMP_EDGES
+    if value < lo:
+        return f"{prefix}:{lo}도미만"
+    if value < mid:
+        return f"{prefix}:{lo}-{mid}도"
+    if value < hi:
+        return f"{prefix}:{mid}-{hi}도"
+    return f"{prefix}:{hi}도이상"
 
 
-def load_tmax() -> dict[str, dict[str, float]]:
-    """시도별 하루 최고기온. 파일이 없으면 빈 사전 (기온 품목 없이 진행)."""
+def temp_labels(prefix: str) -> list[str]:
+    lo, mid, hi = TEMP_EDGES
+    return [f"{prefix}:{lo}도미만", f"{prefix}:{lo}-{mid}도", f"{prefix}:{mid}-{hi}도", f"{prefix}:{hi}도이상"]
+
+
+def load_temps() -> tuple[str, dict[str, dict[str, float]]]:
+    """(구간 이름 앞말, 시도별 하루 온도). 체감온도가 있으면 체감온도, 없으면 최고기온. 파일이 없으면 ('체감', {})."""
     if not TMAX_PATH.exists():
-        return {}
-    return json.loads(TMAX_PATH.read_text(encoding="utf-8")).get("tmax", {})
+        return "체감", {}
+    data = json.loads(TMAX_PATH.read_text(encoding="utf-8"))
+    if data.get("feels"):
+        return "체감", data["feels"]
+    return "기온", data.get("tmax", {})
 CSV_GLOB = "*온열질환*"  # 확장자 .csv/.CSV 모두
 
 
@@ -90,7 +103,9 @@ def age_band(raw: str) -> str | None:
     return "나이:80+"
 
 
-def build_heat_basket(row: dict[str, str], tmax: dict[str, dict[str, float]] | None = None) -> tuple[int | None, set[str]]:
+def build_heat_basket(
+    row: dict[str, str], tmax: dict[str, dict[str, float]] | None = None, prefix: str = "체감"
+) -> tuple[int | None, set[str]]:
     """온열질환자 1명 → (연도, 장바구니). 재난마다 바꿔 끼우는 부분은 이 함수뿐이다."""
     items: set[str] = set()
     year = None
@@ -99,7 +114,7 @@ def build_heat_basket(row: dict[str, str], tmax: dict[str, dict[str, float]] | N
         year = int(m.group(1))
         items.add(f"월:{int(m.group(2))}월")
         if tmax:
-            t_item = temp_item(tmax.get(row.get("발생시도", ""), {}).get(row.get("발생일자", "")[:10]))
+            t_item = temp_item(tmax.get(row.get("발생시도", ""), {}).get(row.get("발생일자", "")[:10]), prefix)
             if t_item:
                 items.add(t_item)
     band = age_band(row.get("나이", ""))
@@ -124,11 +139,12 @@ def main() -> None:
     years = None if args.years == "all" else {int(y) for y in args.years.split(",")}
     print(f"[1/3] {path.name}: {len(rows):,}행, 항목 {list(rows[0].keys()) if rows else []}")
 
-    tmax = load_tmax()
-    print(f"      기온: {'시도 ' + str(len(tmax)) + '곳 하루 최고기온 사용' if tmax else '파일 없음 (python scripts/fetch_heat_weather.py 먼저 실행)'}")
+    prefix, tmax = load_temps()
+    what = "하루 최고 체감온도" if prefix == "체감" else "하루 최고기온 (체감온도 없음: fetch_heat_weather.py를 다시 실행하세요)"
+    print(f"      온도: {'시도 ' + str(len(tmax)) + '곳 ' + what if tmax else '파일 없음 (python scripts/fetch_heat_weather.py 먼저 실행)'}")
     records = []
     for row in rows:
-        year, basket = build_heat_basket(row, tmax)
+        year, basket = build_heat_basket(row, tmax, prefix)
         if years is not None and year not in years:
             continue
         if len(basket) >= 2:
@@ -155,10 +171,10 @@ def main() -> None:
         for sido, days in tmax.items():
             for day, val in days.items():
                 if years is None or int(day[:4]) in years:
-                    day_counts[temp_item(val)] += 1
-        case_counts = Counter(i for r in records for i in r["basket"] if i.startswith("기온:"))
-        temp_rate = basket_rules.band_rates(day_counts, case_counts, [b for _, b in TEMP_BANDS] + [TEMP_TOP])
-        print("      기온 구간별 시도 하루 평균 환자 수 (평균 대비):")
+                    day_counts[temp_item(val, prefix)] += 1
+        case_counts = Counter(i for r in records for i in r["basket"] if i.startswith(prefix + ":"))
+        temp_rate = basket_rules.band_rates(day_counts, case_counts, temp_labels(prefix))
+        print(f"      {prefix} 구간별 시도 하루 평균 환자 수 (평균 대비):")
         for label, v in temp_rate.items():
             print(f"        {label}: {v['cases_per_sido_day']}명 ({v['vs_average']}배, {v['sido_days']:,}시도-일)")
 
@@ -172,6 +188,7 @@ def main() -> None:
         "note": "시험용 일부 데이터. 결과 항목이 없어 '조건 쌍의 동시 출현 향상도'를 본다. 인구 대비 발생률이 아니라 환자 수 기준이다.",
         "pcy": stats,
         "bonferroni_tests": n_tests,
+        "temperature_basis": prefix,
         "temperature_rate": temp_rate,
         "rules": rules,
         "sigungu_counts_top20": sigungu.most_common(20),

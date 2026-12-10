@@ -11,7 +11,8 @@
   구 기준 홈은 서울 25개 구(scripts/seoul_districts.py). 같은 판단 함수를 그대로 쓴다.
 - 단계 rank: 0 낮음 · 1 관심 · 2 주의 · 3 경고. 2(주의) 이상이면 알림 초안을 만든다.
   주의·경고 기준은 기상청 특보(주의보·경보) 기준값을 따르고, 관심은 우리가 정한 '미리 보기' 기준이다.
-  특보는 '2일 이상 지속' 같은 조건이 붙는 경우가 있는데 여기서는 하루 값만 본다 (시험판).
+  폭염·한파·건조 특보의 '2일 이상 지속' 조건은 전날 또는 다음 날 값으로 확인한다 (_persistent_rank).
+  기준 원문: 기상청 특보 발표기준 https://www.weather.go.kr/w/forecast/guide/standard.do
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from scripts import heat_service
 from scripts.korea_regions import SIDO_POINTS
 from scripts.seoul_districts import GU_POINTS
 
@@ -62,10 +62,15 @@ class DayData:
         vals = self.daily.get(var) or []
         return vals[self.i] if self.i < len(vals) else None
 
-    def recent(self, var: str, n: int) -> list[float | None]:
-        """오늘부터 거꾸로 n일 값 [오늘, 어제, ...]. 모자라면 None."""
+    def value_at(self, var: str, offset: int) -> float | None:
+        """이 날짜에서 offset일 떨어진 날 값 (-1 전날, 1 다음 날). 없으면 None."""
         vals = self.daily.get(var) or []
-        return [vals[self.i - k] if self.i - k >= 0 and self.i - k < len(vals) else None for k in range(n)]
+        j = self.i + offset
+        return vals[j] if 0 <= j < len(vals) else None
+
+    def recent(self, var: str, n: int, offset: int = 0) -> list[float | None]:
+        """(offset일 떨어진 날)부터 거꾸로 n일 값 [그날, 하루 전, ...]. 모자라면 None."""
+        return [self.value_at(var, offset - k) for k in range(n)]
 
     def day_hours(self, var: str) -> list[float]:
         vals = self.hourly.get(var) or []
@@ -157,22 +162,56 @@ def _rank_by(value: float | None, thresholds: tuple[float, float, float], lower_
     return rank
 
 
+def _persistent_rank(
+    value_at: Callable[[int], float | None], thresholds: tuple[float, float, float], lower_is_worse: bool = False
+) -> int:
+    """특보의 '2일 이상 지속' 조건을 넣은 단계.
+
+    관심(1)은 그날 값만 본다. 주의(2)·경고(3)는 그날과 함께 전날이나 다음 날도 같은 경계를 넘어야 한다
+    (예보는 오늘·내일만 있으니 내일은 오늘과, 오늘은 어제·내일과 이어 본다). 이어지지 않으면 관심에 머문다.
+    value_at(0)은 그날, value_at(-1)은 전날, value_at(1)은 다음 날 값.
+    """
+    today = value_at(0)
+    rank = min(1, _rank_by(today, thresholds, lower_is_worse))
+
+    def hit(v: float | None, t: float) -> bool:
+        return v is not None and (v <= t if lower_is_worse else v >= t)
+
+    for k in (2, 3):
+        t = thresholds[k - 1]
+        if hit(today, t) and (hit(value_at(-1), t) or hit(value_at(1), t)):
+            rank = k
+    return rank
+
+
+COLD_THRESHOLDS = (-5.0, -12.0, -15.0)  # 관심(자체) · 한파주의보 -12 · 경보 -15 (아침 최저, 2일 이상)
+COLD_DROP = ((15.0, 3), (10.0, 2))  # 전날보다 15·10도 이상 떨어져 3도 이하면 경보·주의보
+
+
 def eval_cold(d: DayData) -> Reading | None:
     tmin, snow = d.value("temperature_2m_min"), d.value("snowfall_sum") or 0.0
     if tmin is None:
         return None
-    r_cold = _rank_by(tmin, (-5.0, -12.0, -15.0), lower_is_worse=True)  # 한파주의보 -12, 경보 -15 (아침 최저)
+    r_cold = _persistent_rank(lambda k: d.value_at("temperature_2m_min", k), COLD_THRESHOLDS, lower_is_worse=True)
+    # 급강하: 특보 기준의 '평년값보다 3도 이상 낮을 것' 조건은 평년값 자료가 없어 빼고 본다
+    prev = d.value_at("temperature_2m_min", -1)
+    drop = round(prev - tmin, 1) if prev is not None else 0.0
+    r_drop = next((r for size, r in COLD_DROP if drop >= size and tmin <= 3.0), 0)
+    r_cold = max(r_cold, r_drop)
     r_snow = _rank_by(snow, (1.0, 5.0, 20.0))  # 대설주의보 5cm, 경보 20cm (24시간 신적설)
     rank = max(r_cold, r_snow)
     pairs = (("한파", r_cold), ("대설", r_snow))
     title = "·".join(n for n, r in pairs if r == rank and r > 0)  # 단계를 정한 쪽 (알림 제목)
     causes = [n for n, r in pairs if r >= 2] or [n for n, r in pairs if r == rank and r > 0]  # 행동 요령을 넣을 쪽
-    shown = f"최저 {tmin:.1f}°" + (f" · 눈 {snow:.1f}cm" if snow >= 0.5 else "")
-    return Reading(rank, shown, {"tmin": round(tmin, 1), "snow": round(snow, 1), "causes": causes}, title or None)
+    shown = f"최저 {tmin:.1f}°" + (f" (전날보다 {drop:.0f}° ↓)" if r_drop else "") + (f" · 눈 {snow:.1f}cm" if snow >= 0.5 else "")
+    values = {"tmin": round(tmin, 1), "snow": round(snow, 1), "causes": causes, "drop": drop if r_drop else None}
+    return Reading(rank, shown, values, title or None)
 
 
 def describe_cold(r: Reading) -> str:
     parts = [f"아침 최저 {r.values['tmin']:.1f}도"]
+    if r.values.get("drop"):
+        parts.append(f"전날보다 {r.values['drop']:.0f}도 낮음")
     if r.values["snow"] >= 0.5:
         parts.append(f"눈 {r.values['snow']:.1f}cm")
     return ", ".join(parts)
@@ -262,12 +301,18 @@ def effective_humidity(recent: list[float | None]) -> float | None:
     return round((1 - r) * sum(h * r**k for k, h in enumerate(recent[:5])), 1)
 
 
+DRY_THRESHOLDS = (50.0, 35.0, 25.0)  # 관심(자체) · 건조주의보 35% · 경보 25% (실효습도, 2일 이상)
+
+
 def eval_dry(d: DayData) -> Reading | None:
-    he = effective_humidity(d.recent("relative_humidity_2m_mean", 5))
+    def he_at(k: int) -> float | None:
+        return effective_humidity(d.recent("relative_humidity_2m_mean", 5, offset=k))
+
+    he = he_at(0)
     if he is None:
         return None
     ws = d.value("wind_speed_10m_max")
-    rank = _rank_by(he, (50.0, 35.0, 25.0), lower_is_worse=True)  # 건조주의보 35%, 경보 25% (실효습도)
+    rank = _persistent_rank(he_at, DRY_THRESHOLDS, lower_is_worse=True)
     shown = f"실효습도 {he:.0f}%" + (f" · 풍속 {ws:.1f}m/s" if ws is not None else "")
     return Reading(rank, shown, {"he": he, "ws": ws, "windy": bool(ws and ws >= 7.0)}, "건조·산불")
 
@@ -284,21 +329,45 @@ def actions_dry(r: Reading) -> list[str]:
     return out
 
 
+HEAT_THRESHOLDS = (30.0, 33.0, 35.0)  # 관심(자체) · 폭염주의보 33 · 경보 35 (일 최고 체감온도, 2일 이상)
+HEAT_SEVERE = (38.0, 39.0)  # 폭염중대경보: 체감 38도 또는 기온 39도 (2026년 신설). 단계는 경고에 두고 제목으로 알린다
+
+
 def eval_heat(d: DayData) -> Reading | None:
-    """폭염: 낮 최고기온을 폭염 탭(heat_service)과 같은 구간(30·33·35도)으로 판단한다."""
-    tmax = d.value("temperature_2m_max")
-    if tmax is None:
+    """폭염: 일 최고 체감온도로 판단한다. 체감온도 값이 없으면(옛 과거 기록 파일) 최고기온으로 대신한다."""
+    feels, tmax = d.value("apparent_temperature_max"), d.value("temperature_2m_max")
+    var = "apparent_temperature_max" if feels is not None else "temperature_2m_max"
+    value = feels if feels is not None else tmax
+    if value is None:
         return None
-    lv = heat_service.level_for(tmax)
-    return Reading(lv["rank"], f"최고 {tmax:.1f}°", {"tmax": round(tmax, 1), "level": lv["level"]})
+    rank = _persistent_rank(lambda k: d.value_at(var, k), HEAT_THRESHOLDS)
+    severe = rank == 3 and ((feels or -99.0) >= HEAT_SEVERE[0] or (tmax or -99.0) >= HEAT_SEVERE[1])
+    parts = ([f"체감 {feels:.1f}°"] if feels is not None else []) + ([f"최고 {tmax:.1f}°"] if tmax is not None else [])
+    values = {
+        "feels": None if feels is None else round(feels, 1),
+        "tmax": None if tmax is None else round(tmax, 1),
+        "basis": "체감" if feels is not None else "기온",
+        "severe": severe,
+    }
+    return Reading(rank, " · ".join(parts), values, "폭염 중대경보급" if severe else None)
 
 
 def describe_heat(r: Reading) -> str:
-    return f"낮 최고 {r.values['tmax']:.1f}도"
+    v = r.values
+    if v.get("feels") is not None:
+        return f"낮 최고 체감온도 {v['feels']:.1f}도" + (f"(기온 {v['tmax']:.1f}도)" if v.get("tmax") is not None else "")
+    return f"낮 최고 {v['tmax']:.1f}도"
+
+
+HEAT_ACTIONS = {
+    3: ["한낮(12-17시) 논밭·야외 작업 쉬기", "홀로 사는 어르신께 안부 전화·방문", "물을 자주 마시고 시원한 곳(무더위쉼터)에서 쉬기"],
+    2: ["야외 작업은 이른 아침·저녁으로 옮기기", "어르신·어린이는 한낮 외출 줄이기", "어지럽거나 두통이 있으면 바로 그늘에서 쉬고 119"],
+    1: ["물을 자주 마시고 한낮 야외 활동은 짧게", "내일도 덥다면 폭염 주의보 수준이 될 수 있어요"],
+}
 
 
 def actions_heat(r: Reading) -> list[str]:
-    return heat_service.ACTIONS.get(r.values.get("level", ""), heat_service.ACTIONS["주의"])
+    return HEAT_ACTIONS.get(r.rank, [])
 
 
 # ── 과거 기록 근거 (스크립트 결과 JSON이 있으면 붙는다) ─────────────────
@@ -400,16 +469,22 @@ HAZARDS: dict[str, HazardSpec] = {
             daily=("temperature_2m_min", "snowfall_sum"),
             hourly=(),
             level_names=RANK_NAMES,
-            level_rules=("", "최저 -5° 이하 · 눈 1cm", "최저 -12° 이하 · 눈 5cm", "최저 -15° 이하 · 눈 20cm"),
+            level_rules=(
+                "",
+                "최저 -5° 이하 · 눈 1cm",
+                "최저 -12° 이하 2일 · 전날보다 10° 급강하 · 눈 5cm",
+                "최저 -15° 이하 2일 · 전날보다 15° 급강하 · 눈 20cm",
+            ),
             evaluate=eval_cold,
             describe=describe_cold,
             actions=actions_cold,
-            basis="기상청 한파특보(아침 최저 -12·-15℃)·대설특보(24시간 신적설 5·20cm)",
-            note="단계는 기상청 특보 기준값을 따르지만 특보의 '2일 이상 지속' 조건은 빼고 하루 예보만 본다. 관심 단계는 미리 보기용 자체 기준.",
+            basis="기상청 한파특보(아침 최저 -12·-15℃ 2일 이상, 또는 전날보다 10·15℃ 하강해 3℃ 이하)·대설특보(24시간 신적설 5·20cm)",
+            note="한파 급강하 조건의 '평년보다 3℃ 낮음'은 평년값 자료가 없어 빼고 본다. 관심 단계는 미리 보기용 자체 기준.",
             data_source="Open-Meteo 예보 (아침 최저기온, 하루 적설)",
-            hourly_view=HourlyView("temperature_2m", "기온", "°", (-5.0, -12.0, -15.0), lower_is_worse=True),
+            hourly_view=HourlyView("temperature_2m", "기온", "°", COLD_THRESHOLDS, lower_is_worse=True),
             primary="tmin",
             primary_lower_is_worse=True,
+            months=(10, 11, 12, 1, 2, 3, 4),  # 한파특보 운영 기간
         ),
         HazardSpec(
             key="air",
@@ -476,11 +551,11 @@ HAZARDS: dict[str, HazardSpec] = {
             daily=("relative_humidity_2m_mean", "wind_speed_10m_max"),
             hourly=(),
             level_names=RANK_NAMES,
-            level_rules=("", "실효습도 50% 이하", "실효습도 35% 이하", "실효습도 25% 이하"),
+            level_rules=("", "실효습도 50% 이하", "실효습도 35% 이하 2일", "실효습도 25% 이하 2일"),
             evaluate=eval_dry,
             describe=describe_dry,
             actions=actions_dry,
-            basis="기상청 건조특보 (실효습도 35·25%) · 실효습도 = 최근 5일 습도 가중평균",
+            basis="기상청 건조특보 (실효습도 35·25% 2일 이상) · 실효습도 = 최근 5일 습도 가중평균",
             note="산불은 건조할 때 사람이 낸 불씨로 대부분 시작된다. 아래 패턴은 산림청 산불통계에서 찾은 것이다.",
             data_source="Open-Meteo 예보 (일평균 습도, 최대 풍속)",
             context=wildfire_context,
@@ -491,24 +566,24 @@ HAZARDS: dict[str, HazardSpec] = {
     )
 }
 
-# 폭염: 전국 탭은 환자 데이터가 붙은 heat_service가 맡고, 구 기준 홈에서만 이 설정으로 예보를 판단한다
+# 폭염: 판단(단계)은 여기 한 곳. 전국 탭(heat_service)은 이 판단에 환자 데이터 근거와 과거 날짜 보기를 붙인다
 HEAT = HazardSpec(
     key="heat",
     name="폭염",
     icon="🌡️",
     api="weather",
-    daily=("temperature_2m_max",),
+    daily=("apparent_temperature_max", "temperature_2m_max"),
     hourly=(),
     level_names=RANK_NAMES,
-    level_rules=("30° 미만", "최고 30° 이상", "최고 33° 이상", "최고 35° 이상"),
+    level_rules=("체감 30° 미만", "체감 30° 이상", "체감 33° 이상 2일", "체감 35° 이상 2일"),
     evaluate=eval_heat,
     describe=describe_heat,
     actions=actions_heat,
-    basis="기상청 폭염특보 (일 최고기온 33·35℃ 기준)",
-    note="특보는 체감온도 기준이지만 여기서는 낮 최고기온만 본다. 관심 단계는 미리 보기용 자체 기준.",
-    data_source="Open-Meteo 예보 (낮 최고기온)",
-    hourly_view=HourlyView("temperature_2m", "기온", "°", (30.0, 33.0, 35.0)),
-    primary="tmax",
+    basis="기상청 폭염특보 (일 최고 체감온도 33·35℃ 2일 이상, 중대경보 체감 38℃·기온 39℃)",
+    note="주의·경고는 전날이나 다음 날도 같은 기준을 넘을 때만 낸다. 관심 단계는 미리 보기용 자체 기준.",
+    data_source="Open-Meteo 예보 (일 최고 체감온도·최고기온)",
+    hourly_view=HourlyView("apparent_temperature", "체감온도", "°", HEAT_THRESHOLDS),
+    primary="feels",
     months=(5, 6, 7, 8, 9),
 )
 
