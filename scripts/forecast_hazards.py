@@ -28,6 +28,7 @@ from scripts.korea_regions import SIDO_POINTS
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 WILDFIRE_RULES_PATH = ROOT_DIR / "data" / "wildfire_rules.json"  # mine_wildfire_rules.py 결과
+LANDSLIDE_PATH = ROOT_DIR / "data" / "landslide_summary.json"  # summarize_landslides.py 결과
 
 API_URLS = {
     "weather": "https://api.open-meteo.com/v1/forecast",
@@ -66,14 +67,21 @@ class DayData:
         return [vals[h] for h in self.hours if h < len(vals) and vals[h] is not None]
 
     def max_window_sum(self, var: str, width: int) -> float | None:
-        """이 날짜에 끝나는 width시간 누적값 중 최대 (자정을 넘는 구간 포함)."""
+        """이 날짜에 끝나는 width시간 누적값 중 최대 (자정을 넘는 구간 포함).
+
+        단, 이 날짜 안에 비가 한 시간도 없는 구간은 뺀다. 전날 저녁 비가 다음 날 새벽 구간에도 잡혀서
+        같은 비로 이틀 연속 알림이 나가지 않게 하려는 것이다.
+        """
         vals = self.hourly.get(var) or []
         if not self.hours or not vals:
             return None
+        today = set(self.hours)
         best = 0.0
         for h in self.hours:
-            window = [v for v in vals[max(0, h - width + 1): h + 1] if v is not None]
-            best = max(best, sum(window))
+            start = max(0, h - width + 1)
+            if not any((vals[k] or 0) > 0 for k in range(start, h + 1) if k in today):
+                continue
+            best = max(best, sum(v for v in vals[start: h + 1] if v is not None))
         return round(best, 1)
 
 
@@ -105,6 +113,7 @@ class HazardSpec:
     data_source: str  # 예보 출처
     footer: str = ""  # 알림 끝에 붙일 문장 (출처 한계 등)
     context: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None  # (시도, 가장 나쁜 날) → 근거·패턴 (과거 데이터가 있는 재난)
+    context_title: str = "과거 기록으로 본 주의할 점"  # 화면에서 근거 목록 위에 붙는 제목
 
     def meta(self) -> dict[str, Any]:
         return {"key": self.key, "name": self.name, "icon": self.icon, "has_past": False}
@@ -251,20 +260,42 @@ def actions_dry(r: Reading) -> list[str]:
     return out
 
 
-# ── 산불 통계 근거 (mine_wildfire_rules.py 결과가 있으면) ─────────────────
+# ── 과거 기록 근거 (스크립트 결과 JSON이 있으면 붙는다) ─────────────────
 
 
-_wildfire_cache: dict[str, Any] = {"mtime": None, "data": {}}
+_json_cache: dict[Path, tuple[float, dict[str, Any]]] = {}
 MIN_CAUSE_FIRES = 10  # 시도 원인 비율은 원인이 확인된 산불이 이만큼 있을 때만 보인다
 
 
-def _wildfire_rules() -> dict[str, Any]:
-    if not WILDFIRE_RULES_PATH.exists():
+def _cached_json(path: Path) -> dict[str, Any]:
+    """파일이 바뀌면 다시 읽는다 (스크립트를 다시 돌려도 서버를 껐다 켤 필요 없음)."""
+    if not path.exists():
         return {}
-    mtime = WILDFIRE_RULES_PATH.stat().st_mtime
-    if _wildfire_cache["mtime"] != mtime:
-        _wildfire_cache.update(mtime=mtime, data=json.loads(WILDFIRE_RULES_PATH.read_text(encoding="utf-8")))
-    return _wildfire_cache["data"]
+    mtime = path.stat().st_mtime
+    hit = _json_cache.get(path)
+    if not hit or hit[0] != mtime:
+        hit = (mtime, json.loads(path.read_text(encoding="utf-8")))
+        _json_cache[path] = hit
+    return hit[1]
+
+
+def _wildfire_rules() -> dict[str, Any]:
+    return _cached_json(WILDFIRE_RULES_PATH)
+
+
+def landslide_context(sido: str, day: dict[str, Any]) -> dict[str, Any]:
+    """산사태 이력 근거: 이 시도에서 최근 5년 몇 곳이 무너졌고, 어느 비 때, 어느 시군구가 많았나."""
+    data = _cached_json(LANDSLIDE_PATH)
+    info = (data.get("by_sido") or {}).get(sido)
+    if not info:
+        return {}
+    big = info["biggest_event"]
+    evidence = f"{sido}에서 {data.get('period', '')} 산사태 {info['count']:,}곳 (가장 많았던 때 {big['label']} {big['count']:,}곳, 산림청)"
+    facts = ["산사태가 많았던 시군구: " + ", ".join(f"{name} {k:,}곳" for name, k in info["top_sigungu"])]
+    july = (data.get("month_share") or {}).get("7")
+    if july:
+        facts.append(f"전국 산사태의 {round(july * 100)}%가 7월 집중호우 때 났어요")
+    return {"evidence": evidence, "facts": facts, "patterns": [], "top_sigungu": info["top_sigungu"]}
 
 
 def wildfire_context(sido: str, day: dict[str, Any]) -> dict[str, Any]:
@@ -365,8 +396,10 @@ HAZARDS: dict[str, HazardSpec] = {
             describe=describe_rain,
             actions=actions_rain,
             basis="기상청 호우특보 (3시간 60·90mm 또는 12시간 110·180mm)",
-            note="시간별 강수 예보로 3시간·12시간 최대 누적을 계산했다. 관심 단계는 미리 보기용 자체 기준.",
+            note="시간별 강수 예보로 3시간·12시간 최대 누적을 계산했다. 관심 단계는 미리 보기용 자체 기준. 아래 산사태 기록은 산림청 발생 이력이다.",
             data_source="Open-Meteo 예보 (시간별 강수량)",
+            context=landslide_context,
+            context_title="산사태 기록으로 본 주의할 곳",
         ),
         HazardSpec(
             key="wind",
@@ -400,6 +433,7 @@ HAZARDS: dict[str, HazardSpec] = {
             note="산불은 건조할 때 사람이 낸 불씨로 대부분 시작된다. 아래 패턴은 산림청 산불통계에서 찾은 것이다.",
             data_source="Open-Meteo 예보 (일평균 습도, 최대 풍속)",
             context=wildfire_context,
+            context_title="산불 통계로 본 주의할 점",
         ),
     )
 }
@@ -509,6 +543,7 @@ def get_overview(key: str, date: str | None = None) -> dict[str, Any]:
             "facts": ctx.get("facts", []),
             "patterns": ctx.get("patterns", []),
             "causes": ctx.get("causes", []),
+            "top_sigungu": ctx.get("top_sigungu", []),
         })
     regions.sort(key=lambda r: -r["worst"]["rank"])
     return {
@@ -518,7 +553,7 @@ def get_overview(key: str, date: str | None = None) -> dict[str, Any]:
         "days": days,
         "levels": [{"rank": k, "level": spec.level_names[k], "rule": spec.level_rules[k]} for k in range(4)],
         "regions": regions,
-        "patterns_title": "산불 통계로 본 주의할 점" if spec.context else None,
+        "patterns_title": spec.context_title if spec.context else None,
         "pattern_unit": "건",
         "source": {"weather": spec.data_source, "basis": spec.basis},
         "note": spec.note,
@@ -532,6 +567,9 @@ def alert_text(key: str, region: dict[str, Any], day: dict[str, Any], past: bool
     lines = [f"[{reading.title or spec.name} {day['level']} 예방 안내] {day['date']} {region['sido']} {spec.describe(reading)} 예상"]
     if region.get("evidence"):
         lines.append(region["evidence"] + ".")
+    if region.get("top_sigungu"):
+        names = ", ".join(name for name, _ in region["top_sigungu"])
+        lines.append(f"특히 {names} 같은 곳은 최근 큰비 때 산사태가 많았습니다. 산비탈·계곡 가까운 집은 대피 장소를 미리 확인하세요.")
     if region.get("causes"):
         top = region["causes"][0]
         lines.append(f"{region['sido']} 산불의 가장 많은 원인은 {top['cause']}({round(top['share'] * 100)}%)였습니다.")

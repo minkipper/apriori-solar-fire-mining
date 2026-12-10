@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts import alert_service, forecast_hazards as fh, hazard_registry  # noqa: E402
+from scripts import alert_service, forecast_hazards as fh, hazard_registry, summarize_landslides  # noqa: E402
 from scripts.korea_regions import SIDO_POINTS, normalize_sido  # noqa: E402
 
 DAYS = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"]
@@ -60,6 +60,15 @@ class ThresholdTest(unittest.TestCase):
         r = fh.eval_rain(day(make_raw(hourly={"precipitation": hourly}), "2026-12-12"))
         self.assertEqual(r.values["h3"], 61.0)
         self.assertEqual(r.rank, 2)
+
+    def test_rain_from_yesterday_evening_is_not_counted_again(self):
+        hourly = [0.0] * 144
+        evening = DAYS.index("2026-12-11") * 24 + 20
+        for h in range(evening, evening + 3):
+            hourly[h] = 30.0  # 12-11 20-22시에만 비
+        raw = make_raw(hourly={"precipitation": hourly})
+        self.assertEqual(fh.eval_rain(day(raw, "2026-12-11")).rank, 3)  # 3시간 90mm
+        self.assertEqual(fh.eval_rain(day(raw, "2026-12-12")).rank, 0)  # 다음 날엔 비가 없다
 
     def test_wind_levels(self):
         for ws, gust, want in [(9.9, 14.9, 0), (10, 0, 1), (14, 0, 2), (5, 20, 2), (21, 0, 3), (5, 26, 3)]:
@@ -140,6 +149,27 @@ class WildfireContextTest(unittest.TestCase):
     def test_few_fires_hide_cause_shares(self):
         ctx = fh.wildfire_context("제주특별자치도", {"date": "2026-03-10", "values": {}})
         self.assertEqual(ctx["facts"], [])  # 원인이 확인된 산불이 10건 미만이면 비율을 보이지 않는다
+
+
+class LandslideTest(unittest.TestCase):
+    def test_summarize_groups_by_sido_and_event(self):
+        rows = [
+            {"연도": "2023", "재난구분": "2023-07-09~07-19 호우", "상세주소_시도": "경북", "상세주소_시군구": "예천군", "피해물량(ha)": "1.5"},
+            {"연도": "2023", "재난구분": "2023-07-09~07-19 호우", "상세주소_시도": "경상북도", "상세주소_시군구": "예천군", "피해물량(ha)": "0.5"},
+            {"연도": "2022", "재난구분": "제11호 태풍 '힌남노'", "상세주소_시도": "경상북도", "상세주소_시군구": "포항시", "피해물량(ha)": "1"},
+        ]
+        out = summarize_landslides.summarize(rows)
+        self.assertEqual(out["n_landslides"], 3)
+        gb = out["by_sido"]["경상북도"]
+        self.assertEqual(gb["top_sigungu"][0], ("예천군", 2))
+        self.assertEqual(gb["biggest_event"]["count"], 2)
+        self.assertEqual(out["events"][1]["kind"], "태풍")
+        self.assertAlmostEqual(out["month_share"]["7"], 0.667, places=3)
+
+    def test_rain_context_uses_landslide_summary(self):
+        ctx = fh.landslide_context("경상남도", {"date": "2026-07-16", "values": {}})
+        self.assertIn("산사태", ctx["evidence"])
+        self.assertTrue(ctx["top_sigungu"])
 
 
 class RegionTest(unittest.TestCase):
