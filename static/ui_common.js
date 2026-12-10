@@ -8,7 +8,11 @@ window.HZUI = (() => {
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const color = (rank) => RANK_COLORS[rank] || RANK_COLORS[-1];
   const tint = (rank) => RANK_TINTS[rank] || RANK_TINTS[-1];
-  const badge = (level, rank) => `<span class="hz-badge" style="background:${color(rank)}">${esc(level)}</span>`;
+  // 단계 색 위 글자색: 밝은 색(회색·초록·노랑·주황)에는 진한 글자, 빨강에는 흰 글자. 명암비 4.5:1 이상 (WCAG AA)
+  //   진한 글자 #0f172a: 회색 6.96, 초록 7.83, 노랑 9.31, 주황 6.37 / 흰 글자: 빨강 4.83. 홈 상단 띠(local.css .home-hero)도 같은 규칙
+  const RANK_TEXT = { 3: "#ffffff" };
+  const textColor = (rank) => RANK_TEXT[rank] || "#0f172a";
+  const badge = (level, rank) => `<span class="hz-badge" style="background:${color(rank)};color:${textColor(rank)}">${esc(level)}</span>`;
   // Open-Meteo 데이터(CC BY 4.0)를 보이는 곳마다 붙이는 출처 링크 (https://open-meteo.com/en/licence)
   const ATTRIBUTION = `<a href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo.com</a> (CC BY 4.0, 대기질은 Copernicus CAMS)`;
   // 서버 응답의 forecast {fetched_at, stale} (scripts/forecast_hazards.py forecast_info).
@@ -16,5 +20,5 @@ window.HZUI = (() => {
   const staleHtml = (fc) =>
     fc && fc.stale ? `<p class="hz-warn">예보 서버에 닿지 않아 ${esc(fc.fetched_at)}에 받은 지난 예보를 보여줘요.</p>` : "";
   const fetchedText = (fc) => (fc && fc.fetched_at ? `${fc.fetched_at.slice(11)}에 받은 예보` : "");
-  return { RANK_COLORS, esc, color, tint, badge, ATTRIBUTION, staleHtml, fetchedText };
+  return { RANK_COLORS, esc, color, tint, textColor, badge, ATTRIBUTION, staleHtml, fetchedText };
 })();

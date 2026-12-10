@@ -34,16 +34,19 @@ body.view-gu #info-card, body.view-gu #hz-panel { display: none !important; }
 .home-top .link-btn { font-size: 13px; color: #2563eb; font-weight: 700; background: none; border: 0; cursor: pointer; padding: 4px 6px; }
 
 .home-main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 20px; padding: 20px 24px; max-width: 1360px; margin: 0 auto; }
+/* 글자색은 ui_common.js RANK_TEXT와 같은 규칙: 밝은 단계 색에는 진한 글자, 빨강(rank-3)에만 흰 글자 (명암비 4.5:1 이상) */
 .home-hero {
   border-radius: 16px; padding: 18px 22px; display: flex; align-items: center; gap: 18px;
-  color: #fff; background: linear-gradient(135deg, #f97316, #ea580c);
+  color: #0f172a; background: linear-gradient(135deg, #f97316, #ea580c);
 }
 .home-hero.rank-1 { background: linear-gradient(135deg, #eab308, #ca8a04); }
-.home-hero.rank-3 { background: linear-gradient(135deg, #ef4444, #b91c1c); }
-.home-hero.calm { background: linear-gradient(135deg, #22c55e, #15803d); }
-.home-hero .muted, .home-hero .hz-warn { color: #fff; margin: 0; }
+.home-hero.rank-3 { color: #fff; background: linear-gradient(135deg, #dc2626, #b91c1c); }
+.home-hero.rank-3 .hero-side { background: rgba(0, 0, 0, .18); }
+.home-hero.calm { background: linear-gradient(135deg, #22c55e, #16a34a); }
+.home-hero .muted { color: inherit; margin: 0; }
+.home-hero .hz-warn { margin: 0; } /* 오류 안내는 자기 색(옅은 주황 바탕) 그대로 */
 .hero-icon { font-size: 44px; line-height: 1; }
-.hero-t { font-size: 13px; opacity: .9; }
+.hero-t { font-size: 13px; }
 .hero-h { font-size: 26px; font-weight: 800; margin: 2px 0 4px; }
 .hero-s { font-size: 14px; }
 .hero-side { margin-left: auto; background: rgba(255, 255, 255, .18); border-radius: 10px; padding: 10px 14px; font-size: 13px; line-height: 1.6; }
