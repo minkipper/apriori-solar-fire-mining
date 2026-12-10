@@ -47,7 +47,7 @@ def _sido_points() -> dict[str, list[float]]:
     pts = _load_json(TMAX_PATH).get("points")
     if pts:
         return pts
-    from scripts.fetch_heat_weather import SIDO_POINTS  # tmax 파일이 아직 없을 때
+    from scripts.korea_regions import SIDO_POINTS  # tmax 파일이 아직 없을 때
 
     return {k: list(v) for k, v in SIDO_POINTS.items()}
 
@@ -150,7 +150,7 @@ def get_overview(date: str | None = None) -> dict[str, Any]:
             t = temps.get(sido, {}).get(d)
             lv = level_for(t)
             r = rate.get(lv["band"] or "", {})
-            per_day.append({"date": d, "tmax": t, **lv, "vs_average": r.get("vs_average")})
+            per_day.append({"date": d, "tmax": t, **lv, "vs_average": r.get("vs_average"), "display": "-" if t is None else f"{t:.1f}°"})
         worst = max(per_day, key=lambda x: x["rank"])
         regions.append({
             "sido": sido,
@@ -158,15 +158,29 @@ def get_overview(date: str | None = None) -> dict[str, Any]:
             "lon": lon,
             "days": per_day,
             "worst": worst,
+            "evidence": f"이 기온 구간에서 시도 하루 환자 수는 평균의 {worst['vs_average']}배였어요" if worst.get("vs_average") else None,
             "patterns": _patterns_for(sido, worst["band"], rules),
         })
     regions.sort(key=lambda r: (-r["worst"]["rank"], -(r["worst"]["tmax"] or -99)))
 
     return {
         "hazard": "heat",
+        "name": "폭염",
         "mode": mode,
         "days": days,
-        "levels": [{"band": b, "level": n, "rank": k, "min_tmax": lo if lo > -99 else None, "vs_average": rate.get(b, {}).get("vs_average")} for lo, b, n, k in LEVELS],
+        "levels": [
+            {
+                "band": b,
+                "level": n,
+                "rank": k,
+                "min_tmax": lo if lo > -99 else None,
+                "vs_average": rate.get(b, {}).get("vs_average"),
+                "rule": (f"{lo:.0f}° 이상" if lo > -99 else "30° 미만") + (f" · 환자 {rate[b]['vs_average']}배" if rate.get(b, {}).get("vs_average") else ""),
+            }
+            for lo, b, n, k in sorted(LEVELS, key=lambda x: x[3])
+        ],
+        "patterns_title": "주의할 사람·장소",
+        "pattern_unit": "명",
         "regions": regions,
         "hottest_day": hottest_day(),
         "has_temperature_rules": bool(rate),
@@ -178,3 +192,30 @@ def get_overview(date: str | None = None) -> dict[str, Any]:
         },
         "note": "시도 대표 지점 1곳 기준. 단계는 폭염특보 온도(33·35도)를 따르고, 배수는 그 기온 구간에서 시도 하루 환자 수가 평균의 몇 배였는지다.",
     }
+
+
+# ── 알림 문구 (alert_service가 부른다) ──
+
+ACTIONS = {
+    "경고": ["한낮(12-17시) 논밭·야외 작업 쉬기", "홀로 사는 어르신께 안부 전화·방문", "물을 자주 마시고 시원한 곳(무더위쉼터)에서 쉬기"],
+    "주의": ["야외 작업은 이른 아침·저녁으로 옮기기", "어르신·어린이는 한낮 외출 줄이기", "어지럽거나 두통이 있으면 바로 그늘에서 쉬고 119"],
+}
+
+
+def _pattern_text(items: list[str]) -> str:
+    return " + ".join(i.split(":", 1)[1] if i.split(":", 1)[0] in ("장소", "시도", "실내외") else i.replace(":", " ") for i in items)
+
+
+def alert_text(region: dict[str, Any], day: dict[str, Any], past: bool = False) -> str:
+    """계산된 값(기온, 배수, 패턴)만으로 만드는 폭염 알림 문구 (템플릿)."""
+    lines = [
+        f"[폭염 {day['level']} 예방 안내] {day['date']} {region['sido']} 낮 최고 {day['tmax']:.1f}도 {'기록 (과거 날짜로 시험)' if past else '예상'}",
+    ]
+    if day.get("vs_average"):
+        lines.append(f"과거 기록에서 이 기온대의 하루 온열질환자는 평균의 {day['vs_average']}배였습니다.")
+    pats = [p for p in region.get("patterns", []) if not any(i.startswith("시도:") for i in p["items"])][:2]
+    if pats:
+        lines.append("특히 " + ", ".join(_pattern_text(p["items"]) for p in pats) + " 조합에서 환자가 많았습니다.")
+    lines += [f"- {a}" for a in ACTIONS.get(day["level"], [])]
+    lines.append("※ 공식 재난문자가 아닌 예방 안내입니다.")
+    return "\n".join(lines)

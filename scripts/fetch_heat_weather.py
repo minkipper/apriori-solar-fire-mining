@@ -19,30 +19,16 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+try:
+    from scripts.korea_regions import SIDO_POINTS
+except ImportError:  # python scripts/fetch_heat_weather.py 로 바로 실행할 때
+    from korea_regions import SIDO_POINTS
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 OUT_PATH = ROOT_DIR / "data" / "heat_daily_tmax.json"
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 
-# 시도 대표 지점 (도청·시청 부근, 위도·경도). 이름은 온열질환 데이터의 '발생시도'와 같게 쓴다.
-SIDO_POINTS: dict[str, tuple[float, float]] = {
-    "서울특별시": (37.5665, 126.9780),
-    "부산광역시": (35.1796, 129.0756),
-    "대구광역시": (35.8714, 128.6014),
-    "인천광역시": (37.4563, 126.7052),
-    "광주광역시": (35.1595, 126.8526),
-    "대전광역시": (36.3504, 127.3845),
-    "울산광역시": (35.5384, 129.3114),
-    "세종특별자치시": (36.4800, 127.2890),
-    "경기도": (37.2752, 127.0095),
-    "강원특별자치도": (37.8813, 127.7298),
-    "충청북도": (36.6357, 127.4917),
-    "충청남도": (36.6588, 126.6728),
-    "전라북도": (35.8203, 127.1088),
-    "전라남도": (34.8161, 126.4629),
-    "경상북도": (36.5760, 128.5056),
-    "경상남도": (35.2383, 128.6924),
-    "제주특별자치도": (33.4996, 126.5312),
-}
+# 시도 대표 지점은 재난 탭 전체가 함께 쓴다 (scripts/korea_regions.py)
 
 
 def fetch_tmax(lat: float, lon: float, start: str, end: str) -> dict[str, float]:

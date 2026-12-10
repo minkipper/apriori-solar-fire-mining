@@ -121,7 +121,7 @@
     maxZoom: 19,
   }).addTo(map);
   let tileOverlayLayer = null;
-  // 재난 탭(static/heat.js)이 같은 지도를 쓰도록 공개
+  // 전국 재난 탭(static/hazards.js)이 같은 지도를 쓰도록 공개
   window.__riskMap = map;
 
   const buildingGroup = L.layerGroup().addTo(map);
@@ -790,7 +790,7 @@
   async function fetchViewportBuildings() {
     const zoom = map.getZoom();
     // 폭염 탭에서는 화재 건물·소방서를 지우고 불러오지 않는다 (화재 탭으로 돌아오면 다시 불러옴)
-    if (zoom < 16 || document.body.classList.contains("hazard-heat")) {
+    if (zoom < 16 || document.body.classList.contains("hazard-nation")) {
       if (abortCtrl) abortCtrl.abort();
       closeInfoCard();
       state.currentBuildings = null;

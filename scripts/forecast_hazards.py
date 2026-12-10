@@ -1,0 +1,542 @@
+"""예보로 판단하는 전국 재난: 한파·대설, 미세먼지, 호우, 강풍, 건조·산불.
+
+재난 하나 = 아래 HAZARDS에 HazardSpec 하나. 서버 API(/api/hazard/overview), 화면의 재난 탭,
+알림 초안(alert_service)은 모두 이 목록을 따라가므로 재난을 추가할 때 다른 파일은 고치지 않는다.
+추가 방법과 기준값 출처는 docs/hazards.md에 정리했다.
+
+- 날씨: Open-Meteo 예보 API (키 불필요). 모든 날씨 재난의 변수를 한 번에 요청하고 30분 캐시한다.
+  실효습도 계산에 지난 4일이 필요해서 past_days=4로 받고, 화면에는 마지막 2일(오늘·내일)만 쓴다.
+- 미세먼지: Open-Meteo 대기질 API (CAMS 모델 예보, 키 불필요). 공식 예보는 에어코리아이고 키가 필요하다.
+- 시도 17곳 대표 지점 1곳씩 (scripts/korea_regions.py).
+- 단계 rank: 0 낮음 · 1 관심 · 2 주의 · 3 경고. 2(주의) 이상이면 알림 초안을 만든다.
+  주의·경고 기준은 기상청 특보(주의보·경보) 기준값을 따르고, 관심은 우리가 정한 '미리 보기' 기준이다.
+  특보는 '2일 이상 지속' 같은 조건이 붙는 경우가 있는데 여기서는 하루 값만 본다 (시험판).
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from scripts.korea_regions import SIDO_POINTS
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+WILDFIRE_RULES_PATH = ROOT_DIR / "data" / "wildfire_rules.json"  # mine_wildfire_rules.py 결과
+
+API_URLS = {
+    "weather": "https://api.open-meteo.com/v1/forecast",
+    "air": "https://air-quality-api.open-meteo.com/v1/air-quality",
+}
+CACHE_TTL_SEC = 1800.0
+PAST_DAYS = 4  # 실효습도(오늘 포함 5일 습도)에 필요
+FORECAST_DAYS = 2  # 오늘, 내일
+RANK_NAMES = ("낮음", "관심", "주의", "경고")
+
+
+# ── 재난을 정의하는 틀 ──────────────────────────────────────────────
+
+
+@dataclass
+class DayData:
+    """한 시도·한 날짜의 예보 값. evaluate 함수가 받는다."""
+
+    date: str
+    daily: dict[str, list]  # 변수 → 날짜별 값 (오래된 날부터, 과거 4일 포함)
+    i: int  # 이 날짜의 daily 위치
+    hourly: dict[str, list]  # 변수 → 시간별 값 (전체 기간)
+    hours: list[int]  # 이 날짜에 해당하는 hourly 위치
+
+    def value(self, var: str) -> float | None:
+        vals = self.daily.get(var) or []
+        return vals[self.i] if self.i < len(vals) else None
+
+    def recent(self, var: str, n: int) -> list[float | None]:
+        """오늘부터 거꾸로 n일 값 [오늘, 어제, ...]. 모자라면 None."""
+        vals = self.daily.get(var) or []
+        return [vals[self.i - k] if self.i - k >= 0 and self.i - k < len(vals) else None for k in range(n)]
+
+    def day_hours(self, var: str) -> list[float]:
+        vals = self.hourly.get(var) or []
+        return [vals[h] for h in self.hours if h < len(vals) and vals[h] is not None]
+
+    def max_window_sum(self, var: str, width: int) -> float | None:
+        """이 날짜에 끝나는 width시간 누적값 중 최대 (자정을 넘는 구간 포함)."""
+        vals = self.hourly.get(var) or []
+        if not self.hours or not vals:
+            return None
+        best = 0.0
+        for h in self.hours:
+            window = [v for v in vals[max(0, h - width + 1): h + 1] if v is not None]
+            best = max(best, sum(window))
+        return round(best, 1)
+
+
+@dataclass
+class Reading:
+    """evaluate 결과: 단계, 화면에 보일 값, 알림 문구에 넣을 숫자."""
+
+    rank: int
+    display: str
+    values: dict[str, Any] = field(default_factory=dict)
+    title: str | None = None  # 알림 제목에 쓸 이름 (없으면 재난 이름). 예: 한파·대설 중 '대설'만 해당
+
+
+@dataclass(frozen=True)
+class HazardSpec:
+    key: str  # 영문 키 (API, 알림 id에 쓰임)
+    name: str  # 화면 이름
+    icon: str
+    api: str  # "weather" | "air"
+    daily: tuple[str, ...]  # Open-Meteo daily 변수
+    hourly: tuple[str, ...]
+    level_names: tuple[str, str, str, str]  # rank 0~3 이름
+    level_rules: tuple[str, str, str, str]  # 범례에 쓸 기준 설명
+    evaluate: Callable[[DayData], Reading | None]
+    describe: Callable[[Reading], str]  # 알림 첫 줄에 넣을 값 설명 ('아침 최저 -13.2도' 등)
+    actions: Callable[[Reading], list[str]]  # 알림에 넣을 행동 요령 (주의 이상)
+    basis: str  # 기준값 출처
+    note: str  # 화면 아래 설명
+    data_source: str  # 예보 출처
+    footer: str = ""  # 알림 끝에 붙일 문장 (출처 한계 등)
+    context: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None  # (시도, 가장 나쁜 날) → 근거·패턴 (과거 데이터가 있는 재난)
+
+    def meta(self) -> dict[str, Any]:
+        return {"key": self.key, "name": self.name, "icon": self.icon, "has_past": False}
+
+
+# ── 재난별 판단 함수 ────────────────────────────────────────────────
+
+
+def _rank_by(value: float | None, thresholds: tuple[float, float, float], lower_is_worse: bool = False) -> int:
+    """thresholds = (관심, 주의, 경고) 경계값. 값이 경계를 넘으면 그 단계."""
+    if value is None:
+        return 0
+    rank = 0
+    for k, t in enumerate(thresholds, 1):
+        if (value <= t) if lower_is_worse else (value >= t):
+            rank = k
+    return rank
+
+
+def eval_cold(d: DayData) -> Reading | None:
+    tmin, snow = d.value("temperature_2m_min"), d.value("snowfall_sum") or 0.0
+    if tmin is None:
+        return None
+    r_cold = _rank_by(tmin, (-5.0, -12.0, -15.0), lower_is_worse=True)  # 한파주의보 -12, 경보 -15 (아침 최저)
+    r_snow = _rank_by(snow, (1.0, 5.0, 20.0))  # 대설주의보 5cm, 경보 20cm (24시간 신적설)
+    rank = max(r_cold, r_snow)
+    pairs = (("한파", r_cold), ("대설", r_snow))
+    title = "·".join(n for n, r in pairs if r == rank and r > 0)  # 단계를 정한 쪽 (알림 제목)
+    causes = [n for n, r in pairs if r >= 2] or [n for n, r in pairs if r == rank and r > 0]  # 행동 요령을 넣을 쪽
+    shown = f"최저 {tmin:.1f}°" + (f" · 눈 {snow:.1f}cm" if snow >= 0.5 else "")
+    return Reading(rank, shown, {"tmin": round(tmin, 1), "snow": round(snow, 1), "causes": causes}, title or None)
+
+
+def describe_cold(r: Reading) -> str:
+    parts = [f"아침 최저 {r.values['tmin']:.1f}도"]
+    if r.values["snow"] >= 0.5:
+        parts.append(f"눈 {r.values['snow']:.1f}cm")
+    return ", ".join(parts)
+
+
+def actions_cold(r: Reading) -> list[str]:
+    out = []
+    if "한파" in r.values["causes"]:
+        out += ["수도 계량기·배관 보온으로 동파 막기", "어르신·만성질환자는 새벽·아침 외출 줄이기", "홀로 사는 어르신 난방·안부 확인"]
+    if "대설" in r.values["causes"]:
+        out += ["가능하면 대중교통 이용, 차량은 월동 장비", "비닐하우스·가설 지붕 위 눈 미리 치우기", "빙판길 낙상 조심"]
+    return out
+
+
+def _pm_grade(pm25: float | None, pm10: float | None) -> int:
+    """환경부 예보 등급 (일평균, ㎍/㎥): PM2.5 15/35/75, PM10 30/80/150 초과면 한 단계씩."""
+    g25 = 0 if pm25 is None else (0 if pm25 <= 15 else 1 if pm25 <= 35 else 2 if pm25 <= 75 else 3)
+    g10 = 0 if pm10 is None else (0 if pm10 <= 30 else 1 if pm10 <= 80 else 2 if pm10 <= 150 else 3)
+    return max(g25, g10)
+
+
+def eval_air(d: DayData) -> Reading | None:
+    def daily_mean(var: str) -> float | None:
+        vals = d.day_hours(var)
+        return round(sum(vals) / len(vals)) if len(vals) >= 12 else None  # 반나절 이상 값이 있을 때만
+
+    pm25, pm10 = daily_mean("pm2_5"), daily_mean("pm10")
+    if pm25 is None and pm10 is None:
+        return None
+    shown = " · ".join(s for s in (f"PM2.5 {pm25}" if pm25 is not None else "", f"PM10 {pm10}" if pm10 is not None else "") if s)
+    return Reading(_pm_grade(pm25, pm10), shown + "㎍/㎥", {"pm25": pm25, "pm10": pm10})
+
+
+def describe_air(r: Reading) -> str:
+    return f"하루 평균 초미세먼지(PM2.5) {r.values['pm25']}㎍/㎥, 미세먼지(PM10) {r.values['pm10']}㎍/㎥"
+
+
+def actions_air(r: Reading) -> list[str]:
+    if r.rank >= 3:
+        return ["외출·야외 활동 자제, 어린이·어르신·호흡기질환자는 실내에 머물기", "외출할 때 보건용 마스크(KF80 이상)", "야외 수업·행사는 실내로 옮기거나 미루기"]
+    return ["오랜 야외 운동 줄이기", "외출할 때 보건용 마스크 쓰기", "외출 뒤 손·얼굴 씻기"]
+
+
+def eval_rain(d: DayData) -> Reading | None:
+    h3, h12 = d.max_window_sum("precipitation", 3), d.max_window_sum("precipitation", 12)
+    if h3 is None:
+        return None
+    rank = max(_rank_by(h3, (30.0, 60.0, 90.0)), _rank_by(h12, (60.0, 110.0, 180.0)))  # 호우주의보 3h 60·12h 110, 경보 90·180
+    shown = "비 없음" if h12 == 0 else f"3시간 최대 {h3:.0f}mm · 12시간 {h12:.0f}mm"
+    return Reading(rank, shown, {"h3": h3, "h12": h12})
+
+
+def describe_rain(r: Reading) -> str:
+    return f"3시간 최대 {r.values['h3']:.0f}mm, 12시간 최대 {r.values['h12']:.0f}mm 비"
+
+
+def actions_rain(r: Reading) -> list[str]:
+    return ["지하차도·하천변 산책로·계곡 가까이 가지 않기", "반지하·저지대 주민은 물막이판 확인, 대피 장소 미리 알아두기", "공사장·비탈면 주변 통행 주의"]
+
+
+def eval_wind(d: DayData) -> Reading | None:
+    ws, gust = d.value("wind_speed_10m_max"), d.value("wind_gusts_10m_max")
+    if ws is None:
+        return None
+    rank = max(_rank_by(ws, (10.0, 14.0, 21.0)), _rank_by(gust, (15.0, 20.0, 26.0)))  # 강풍주의보 14·순간 20, 경보 21·26 (육상)
+    shown = f"풍속 {ws:.1f}m/s" + (f" · 순간 {gust:.1f}m/s" if gust is not None else "")
+    return Reading(rank, shown, {"ws": round(ws, 1), "gust": None if gust is None else round(gust, 1)})
+
+
+def describe_wind(r: Reading) -> str:
+    gust = f", 순간 최대 {r.values['gust']:.1f}m/s" if r.values["gust"] is not None else ""
+    return f"최대 풍속 {r.values['ws']:.1f}m/s{gust} 바람"
+
+
+def actions_wind(r: Reading) -> list[str]:
+    return ["간판·현수막·지붕 등 날아갈 물건 고정", "공사장 크레인·가설물 근처 피하기", "산불 위험이 커지니 야외에서 불 피우지 않기"]
+
+
+EFFECTIVE_HUMIDITY_R = 0.7
+
+
+def effective_humidity(recent: list[float | None]) -> float | None:
+    """기상청 실효습도: He = (1-r)(H0 + r·H1 + r²·H2 + r³·H3 + r⁴·H4), r=0.7, H=일평균 상대습도 [오늘, 어제, ...]."""
+    if len(recent) < 5 or any(h is None for h in recent[:5]):
+        return None
+    r = EFFECTIVE_HUMIDITY_R
+    return round((1 - r) * sum(h * r**k for k, h in enumerate(recent[:5])), 1)
+
+
+def eval_dry(d: DayData) -> Reading | None:
+    he = effective_humidity(d.recent("relative_humidity_2m_mean", 5))
+    if he is None:
+        return None
+    ws = d.value("wind_speed_10m_max")
+    rank = _rank_by(he, (50.0, 35.0, 25.0), lower_is_worse=True)  # 건조주의보 35%, 경보 25% (실효습도)
+    shown = f"실효습도 {he:.0f}%" + (f" · 풍속 {ws:.1f}m/s" if ws is not None else "")
+    return Reading(rank, shown, {"he": he, "ws": ws, "windy": bool(ws and ws >= 7.0)}, "건조·산불")
+
+
+def describe_dry(r: Reading) -> str:
+    wind = f", 최대 풍속 {r.values['ws']:.1f}m/s" if r.values.get("ws") is not None else ""
+    return f"실효습도 {r.values['he']:.0f}%{wind}"
+
+
+def actions_dry(r: Reading) -> list[str]:
+    out = ["산에 갈 때 라이터·버너 등 불씨 가져가지 않기", "논밭두렁·쓰레기 태우지 않기 (불법 소각)", "산과 가까운 곳에서 담배 피우지 않기"]
+    if r.values.get("windy"):
+        out.insert(0, "바람이 강해 작은 불씨도 크게 번질 수 있어요")
+    return out
+
+
+# ── 산불 통계 근거 (mine_wildfire_rules.py 결과가 있으면) ─────────────────
+
+
+_wildfire_cache: dict[str, Any] = {"mtime": None, "data": {}}
+MIN_CAUSE_FIRES = 10  # 시도 원인 비율은 원인이 확인된 산불이 이만큼 있을 때만 보인다
+
+
+def _wildfire_rules() -> dict[str, Any]:
+    if not WILDFIRE_RULES_PATH.exists():
+        return {}
+    mtime = WILDFIRE_RULES_PATH.stat().st_mtime
+    if _wildfire_cache["mtime"] != mtime:
+        _wildfire_cache.update(mtime=mtime, data=json.loads(WILDFIRE_RULES_PATH.read_text(encoding="utf-8")))
+    return _wildfire_cache["data"]
+
+
+def wildfire_context(sido: str, day: dict[str, Any]) -> dict[str, Any]:
+    """산불 통계 근거: 이 달에 산불이 얼마나 잦은지, 이 시도의 주요 원인, 함께 잘 나타난 조건 쌍."""
+    data = _wildfire_rules()
+    if not data:
+        return {}
+    m = int(day["date"][5:7])
+    period = data.get("period", "")
+    rate = (data.get("month_rate") or {}).get(f"월:{m}월") or {}
+    evidence = None
+    if rate.get("vs_average") is not None:
+        more = "많이 나는 달" if rate["vs_average"] >= 1 else "적게 나는 달"
+        evidence = f"{m}월은 산불이 평균보다 {more}이에요 (평균 달의 {rate['vs_average']}배, 산림청 산불통계 {period})"
+    he_band = _humidity_band(day.get("values", {}).get("he"))
+    he_rate = (data.get("humidity_rate") or {}).get(he_band or "", {})
+    if he_rate.get("vs_average"):
+        evidence = (evidence + " · " if evidence else "") + f"실효습도가 이 정도인 날은 산불이 평균의 {he_rate['vs_average']}배"
+    by_sido = (data.get("sido_causes") or {}).get(sido) or {}
+    known = by_sido.get("known", 0)
+    causes = by_sido.get("top", []) if known >= MIN_CAUSE_FIRES else []  # 건수가 너무 적으면 비율을 보이지 않는다
+    facts = []
+    if causes:
+        facts.append(f"{sido} 산불 원인 (원인이 확인된 {known}건): " + ", ".join(f"{c['cause']} {round(c['share'] * 100)}%" for c in causes))
+    rules = data.get("rules", [])
+    picked = [
+        {"items": r["items"], "lift": r["lift"], "count": r["count"]}
+        for r in sorted(rules, key=lambda r: -r["lift"])
+        if f"시도:{sido}" in r["items"] or f"월:{m}월" in r["items"]
+    ][:3]
+    return {"evidence": evidence, "facts": facts, "patterns": picked, "causes": causes}
+
+
+def _humidity_band(he: float | None) -> str | None:
+    """mine_wildfire_rules.HUMIDITY_BANDS와 같은 구간."""
+    if he is None:
+        return None
+    if he <= 25:
+        return "실효습도:25이하"
+    if he <= 35:
+        return "실효습도:25-35"
+    if he <= 50:
+        return "실효습도:35-50"
+    return "실효습도:50초과"
+
+
+# ── 재난 목록: 여기에 하나 추가하면 탭·API·알림이 따라온다 ─────────────────
+
+
+FIXED_FOOTER = "※ 공식 재난문자가 아닌 예방 안내입니다."
+
+HAZARDS: dict[str, HazardSpec] = {
+    spec.key: spec
+    for spec in (
+        HazardSpec(
+            key="cold",
+            name="한파·대설",
+            icon="🥶",
+            api="weather",
+            daily=("temperature_2m_min", "snowfall_sum"),
+            hourly=(),
+            level_names=RANK_NAMES,
+            level_rules=("", "최저 -5° 이하 · 눈 1cm", "최저 -12° 이하 · 눈 5cm", "최저 -15° 이하 · 눈 20cm"),
+            evaluate=eval_cold,
+            describe=describe_cold,
+            actions=actions_cold,
+            basis="기상청 한파특보(아침 최저 -12·-15℃)·대설특보(24시간 신적설 5·20cm)",
+            note="단계는 기상청 특보 기준값을 따르지만 특보의 '2일 이상 지속' 조건은 빼고 하루 예보만 본다. 관심 단계는 미리 보기용 자체 기준.",
+            data_source="Open-Meteo 예보 (아침 최저기온, 하루 적설)",
+        ),
+        HazardSpec(
+            key="air",
+            name="미세먼지",
+            icon="😷",
+            api="air",
+            daily=(),
+            hourly=("pm10", "pm2_5"),
+            level_names=("좋음", "보통", "나쁨", "매우나쁨"),
+            level_rules=("PM2.5 15 이하", "16-35", "36-75", "76 이상"),
+            evaluate=eval_air,
+            describe=describe_air,
+            actions=actions_air,
+            basis="환경부 미세먼지 예보 등급 (일평균 PM2.5 15/35/75, PM10 30/80/150 ㎍/㎥)",
+            note="유럽 CAMS 대기질 모델 예보의 하루 평균. 공식 예보(에어코리아)와 다를 수 있어 참고용이다.",
+            data_source="Open-Meteo 대기질 예보 (CAMS)",
+            footer="※ 모델 예보 기반 참고값입니다. 공식 예보는 에어코리아에서 확인하세요.",
+        ),
+        HazardSpec(
+            key="rain",
+            name="호우",
+            icon="🌧️",
+            api="weather",
+            daily=(),
+            hourly=("precipitation",),
+            level_names=RANK_NAMES,
+            level_rules=("", "3시간 30mm · 12시간 60mm", "3시간 60mm · 12시간 110mm", "3시간 90mm · 12시간 180mm"),
+            evaluate=eval_rain,
+            describe=describe_rain,
+            actions=actions_rain,
+            basis="기상청 호우특보 (3시간 60·90mm 또는 12시간 110·180mm)",
+            note="시간별 강수 예보로 3시간·12시간 최대 누적을 계산했다. 관심 단계는 미리 보기용 자체 기준.",
+            data_source="Open-Meteo 예보 (시간별 강수량)",
+        ),
+        HazardSpec(
+            key="wind",
+            name="강풍",
+            icon="💨",
+            api="weather",
+            daily=("wind_speed_10m_max", "wind_gusts_10m_max"),
+            hourly=(),
+            level_names=RANK_NAMES,
+            level_rules=("", "풍속 10 · 순간 15m/s", "풍속 14 · 순간 20m/s", "풍속 21 · 순간 26m/s"),
+            evaluate=eval_wind,
+            describe=describe_wind,
+            actions=actions_wind,
+            basis="기상청 강풍특보 육상 기준 (풍속 14·21m/s 또는 순간풍속 20·26m/s)",
+            note="산지 기준(17·24m/s)은 따로 보지 않는다. 관심 단계는 미리 보기용 자체 기준.",
+            data_source="Open-Meteo 예보 (하루 최대 풍속·순간풍속)",
+        ),
+        HazardSpec(
+            key="dry",
+            name="건조·산불",
+            icon="🌲",
+            api="weather",
+            daily=("relative_humidity_2m_mean", "wind_speed_10m_max"),
+            hourly=(),
+            level_names=RANK_NAMES,
+            level_rules=("", "실효습도 50% 이하", "실효습도 35% 이하", "실효습도 25% 이하"),
+            evaluate=eval_dry,
+            describe=describe_dry,
+            actions=actions_dry,
+            basis="기상청 건조특보 (실효습도 35·25%) · 실효습도 = 최근 5일 습도 가중평균",
+            note="산불은 건조할 때 사람이 낸 불씨로 대부분 시작된다. 아래 패턴은 산림청 산불통계에서 찾은 것이다.",
+            data_source="Open-Meteo 예보 (일평균 습도, 최대 풍속)",
+            context=wildfire_context,
+        ),
+    )
+}
+
+
+# ── 예보 받기 (재난이 몇 개든 날씨 요청은 한 번) ──────────────────────────
+
+
+_lock = threading.Lock()
+_cache: dict[str, dict[str, Any]] = {}
+
+
+def _variables(api: str) -> tuple[list[str], list[str]]:
+    daily = sorted({v for s in HAZARDS.values() if s.api == api for v in s.daily})
+    hourly = sorted({v for s in HAZARDS.values() if s.api == api for v in s.hourly})
+    return daily, hourly
+
+
+def _request(api: str, points: dict[str, tuple[float, float]]) -> list[dict[str, Any]]:
+    names = list(points)
+    daily, hourly = _variables(api)
+    params: dict[str, Any] = {
+        "latitude": ",".join(str(points[n][0]) for n in names),
+        "longitude": ",".join(str(points[n][1]) for n in names),
+        "forecast_days": FORECAST_DAYS,
+        "timezone": "Asia/Seoul",
+    }
+    if api == "weather":
+        params.update(past_days=PAST_DAYS, wind_speed_unit="ms")
+    if daily:
+        params["daily"] = ",".join(daily)
+    if hourly:
+        params["hourly"] = ",".join(hourly)
+    req = urllib.request.Request(f"{API_URLS[api]}?{urllib.parse.urlencode(params)}", headers={"User-Agent": "FireRiskMapVWorld/1.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return data if isinstance(data, list) else [data]  # 지점이 하나면 리스트가 아니라 객체로 온다
+
+
+def fetch_forecast(api: str) -> dict[str, dict[str, Any]]:
+    """시도 → Open-Meteo 응답 한 개. 30분 캐시."""
+    with _lock:
+        hit = _cache.get(api)
+        if hit and time.time() - hit["at"] < CACHE_TTL_SEC:
+            return hit["data"]
+    data = dict(zip(SIDO_POINTS, _request(api, SIDO_POINTS)))
+    with _lock:
+        _cache[api] = {"at": time.time(), "data": data}
+    return data
+
+
+def _day_data(raw: dict[str, Any], date: str) -> DayData:
+    daily = raw.get("daily") or {}
+    hourly = raw.get("hourly") or {}
+    dates = daily.get("time") or []
+    htimes = hourly.get("time") or []
+    return DayData(
+        date=date,
+        daily={k: v for k, v in daily.items() if k != "time"},
+        i=dates.index(date) if date in dates else len(dates),
+        hourly={k: v for k, v in hourly.items() if k != "time"},
+        hours=[h for h, t in enumerate(htimes) if t.startswith(date)],
+    )
+
+
+def _forecast_days(raw: dict[str, Any]) -> list[str]:
+    times = (raw.get("daily") or {}).get("time") or sorted({t[:10] for t in (raw.get("hourly") or {}).get("time", [])})
+    return list(times)[-FORECAST_DAYS:]
+
+
+# ── 화면·알림이 쓰는 결과 ────────────────────────────────────────────
+
+
+def get_overview(key: str, date: str | None = None) -> dict[str, Any]:
+    spec = HAZARDS.get(key)
+    if spec is None:
+        raise KeyError(key)
+    if date:
+        raise ValueError(f"{spec.name}은(는) 아직 과거 기록 보기가 없어요. 오늘·내일 예보만 볼 수 있어요.")
+    raw = fetch_forecast(spec.api)
+    days = _forecast_days(next(iter(raw.values()), {}))
+    regions = []
+    for sido, (lat, lon) in SIDO_POINTS.items():
+        per_day = []
+        for d in days:
+            reading = spec.evaluate(_day_data(raw.get(sido, {}), d))
+            if reading is None:
+                per_day.append({"date": d, "rank": -1, "level": "정보 없음", "display": "-", "values": {}})
+            else:
+                per_day.append({
+                    "date": d,
+                    "rank": reading.rank,
+                    "level": spec.level_names[reading.rank],
+                    "display": reading.display,
+                    "values": reading.values,
+                    "title": reading.title,
+                })
+        worst = max(per_day, key=lambda x: x["rank"])
+        ctx = spec.context(sido, worst) if spec.context else {}
+        regions.append({
+            "sido": sido,
+            "lat": lat,
+            "lon": lon,
+            "days": per_day,
+            "worst": worst,
+            "evidence": ctx.get("evidence"),
+            "facts": ctx.get("facts", []),
+            "patterns": ctx.get("patterns", []),
+            "causes": ctx.get("causes", []),
+        })
+    regions.sort(key=lambda r: -r["worst"]["rank"])
+    return {
+        "hazard": spec.key,
+        "name": spec.name,
+        "mode": "forecast",
+        "days": days,
+        "levels": [{"rank": k, "level": spec.level_names[k], "rule": spec.level_rules[k]} for k in range(4)],
+        "regions": regions,
+        "patterns_title": "산불 통계로 본 주의할 점" if spec.context else None,
+        "pattern_unit": "건",
+        "source": {"weather": spec.data_source, "basis": spec.basis},
+        "note": spec.note,
+    }
+
+
+def alert_text(key: str, region: dict[str, Any], day: dict[str, Any], past: bool = False) -> str:
+    """계산된 값만으로 만드는 알림 문구 (템플릿). past는 폭염과 모양을 맞추려고 받는다."""
+    spec = HAZARDS[key]
+    reading = Reading(day["rank"], day["display"], day["values"], day.get("title"))
+    lines = [f"[{reading.title or spec.name} {day['level']} 예방 안내] {day['date']} {region['sido']} {spec.describe(reading)} 예상"]
+    if region.get("evidence"):
+        lines.append(region["evidence"] + ".")
+    if region.get("causes"):
+        top = region["causes"][0]
+        lines.append(f"{region['sido']} 산불의 가장 많은 원인은 {top['cause']}({round(top['share'] * 100)}%)였습니다.")
+    lines += [f"- {a}" for a in spec.actions(reading)]
+    if spec.footer:
+        lines.append(spec.footer)
+    lines.append(FIXED_FOOTER)
+    return "\n".join(lines)

@@ -22,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from scripts import alert_service, demo_data, heat_service, vworld_service  # noqa: E402
+from scripts import alert_service, demo_data, hazard_registry, vworld_service  # noqa: E402
 
 ALLOWED_WMTS_LAYERS = {
     "Base": "png",
@@ -90,21 +90,29 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, status=502)
             return
 
-        if path == "/api/heat/overview":
-            # 폭염 탭: 시도별 최고기온(예보 또는 과거 날짜) × 온열질환 패턴 (scripts/heat_service.py)
-            date = (qs.get("date", [""])[0] or "").strip() or None
-            try:
-                self._send_json(heat_service.get_overview(date))
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, status=502)
+        if path == "/api/hazards":
+            # 전국 재난 탭 목록 (화재 제외). 화면이 이 목록으로 탭 버튼을 만든다 (scripts/hazard_registry.py)
+            self._send_json({"hazards": hazard_registry.list_hazards()})
             return
 
-        if path == "/api/alerts":
-            # 알림 초안 목록: 폭염 단계 '주의' 이상인 시도·날짜마다 초안 (scripts/alert_service.py)
+        if path in ("/api/hazard/overview", "/api/heat/overview", "/api/alerts"):
+            # 재난 개요: 시도별 위험 단계 (?hazard=heat|cold|air|rain|wind|dry, 폭염만 ?date= 과거 날짜)
+            # 알림 초안: 같은 개요에서 '주의' 이상인 시도·날짜마다 초안 (scripts/alert_service.py)
+            # /api/heat/overview 는 예전 주소 호환용
+            hazard = "heat" if path == "/api/heat/overview" else (qs.get("hazard", ["heat"])[0] or "heat").strip()
             date = (qs.get("date", [""])[0] or "").strip() or None
+            if hazard not in hazard_registry.keys():
+                self._send_json({"error": f"알 수 없는 재난입니다: {hazard}"}, status=400)
+                return
             try:
-                self._send_json({"alerts": alert_service.build_drafts(heat_service.get_overview(date))})
-            except Exception as exc:
+                overview = hazard_registry.get_overview(hazard, date)
+                if path == "/api/alerts":
+                    self._send_json({"hazard": hazard, "alerts": alert_service.build_drafts(overview)})
+                else:
+                    self._send_json(overview)
+            except ValueError as exc:
+                self._send_json({"error": str(exc), "alerts": []}, status=400)
+            except Exception as exc:  # 예보 서버 연결 실패 등
                 self._send_json({"error": str(exc), "alerts": []}, status=502)
             return
 

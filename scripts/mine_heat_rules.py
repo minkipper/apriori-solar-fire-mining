@@ -1,8 +1,8 @@
 """두 번째 재난(폭염) 시험: 온열질환 감시 데이터에서 PCY(k=2)로 '함께 잘 나타나는 조건 쌍'을 찾는다.
 
 재난 시스템 설계 3단계('공통 코드 수정 없이 재난 추가')를 미리 시험해 보는 스크립트다.
-화재 마이너(mine_pcy_rules.py)의 PCY·이항 검정 함수를 그대로 가져다 쓰고,
-재난마다 달라지는 '장바구니 만드는 함수'만 새로 쓴다.
+공통 마이닝(basket_rules.py: 화재의 PCY·이항 검정을 그대로 씀)을 부르고,
+재난마다 달라지는 '장바구니 만드는 함수'만 여기 있다. 산불(mine_wildfire_rules.py)도 같은 구조다.
 
 데이터: 공공데이터포털 '질병관리청_온열질환 감시 데이터' (파일데이터, 키 불필요)
 - 한 행 = 온열질환자 1명. 항목: 발생일자, 성별, 나이, 발생시도, 발생시군구, 실내외구분, 발생장소
@@ -28,6 +28,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
+import basket_rules
 import mine_pcy_rules as miner
 
 OUT_PATH = miner.DATA_DIR / "heat_rules_sample.json"
@@ -137,43 +138,14 @@ def main() -> None:
         raise SystemExit("조건에 맞는 행이 없습니다. --years 를 확인하세요.")
     print(f"      사용: {n:,}명 ({'전체' if years is None else ','.join(map(str, sorted(years)))}년)")
 
-    item_counts = Counter(i for r in records for i in r["basket"])
-    vocab = sorted(item_counts)
-    idx = {name: k for k, name in enumerate(vocab)}
-    baskets = [tuple(sorted(idx[i] for i in r["basket"])) for r in records]
-
     print(f"[2/3] PCY (k=2), 최소 지지도 {args.min_support:.0%} ...")
-    min_count = max(2, int(n * args.min_support))
-    frequent, stats = miner.pcy(baskets, min_count)
-    pairs = {k: v for k, v in frequent.items() if len(k) == 2}
-    print(f"      품목 {len(vocab)}개 → 빈발 품목 {stats['l1_frequent_items']}개, 후보 쌍 {stats['c2_candidates']:,}, 빈발 쌍 {len(pairs):,}")
-
-    # 우연 기준선(본페로니): 독립이라면 기대되는 동시 출현 수보다 유의하게 많은 쌍만 남긴다.
-    n_tests = max(1, stats["naive_c2_pairs"])
-    alpha = miner.BONFERRONI_ALPHA / n_tests
-    rules = []
-    for (a, b), cnt in pairs.items():
-        pa, pb = item_counts[vocab[a]] / n, item_counts[vocab[b]] / n
-        if vocab[a].split(":")[0] == vocab[b].split(":")[0]:
-            continue  # 같은 종류(예: 나이끼리)는 함께 나올 수 없으니 건너뜀
-        if {vocab[a].split(":")[0], vocab[b].split(":")[0]} == {"실내외", "장소"}:
-            continue  # 장소는 실내외의 하위 분류라 둘이 겹치는 건 정의상 당연함 (화재의 장소대·장소중과 같은 이유)
-        lift = (cnt / n) / (pa * pb)
-        p_value = miner.binom_upper_tail(cnt, n, pa * pb)
-        if lift >= miner.MIN_LIFT and p_value < alpha:
-            rules.append({
-                "items": [vocab[a], vocab[b]],
-                "count": cnt,
-                "support": round(cnt / n, 4),
-                "lift": round(lift, 2),
-                "conf_a_to_b": round(cnt / item_counts[vocab[a]], 3),
-                "conf_b_to_a": round(cnt / item_counts[vocab[b]], 3),
-                "p_value": p_value,
-            })
-    rules.sort(key=lambda r: (-r["lift"], -r["count"]))
+    # 장소는 실내외의 하위 분류라 둘이 겹치는 건 정의상 당연함 (화재의 장소대·장소중과 같은 이유)
+    rules, stats, n_tests, item_counts = basket_rules.mine_pairs(
+        [r["basket"] for r in records], args.min_support, skip_kinds=[frozenset({"실내외", "장소"})]
+    )
+    print(f"      품목 {stats['c1_items']}개 → 빈발 품목 {stats['l1_frequent_items']}개, 후보 쌍 {stats['c2_candidates']:,}, 빈발 쌍 {stats['l2_frequent_pairs']:,}")
     print(f"[3/3] 본페로니(유의수준 0.05/{n_tests:,}) + 향상도 {miner.MIN_LIFT} 이상: 규칙 {len(rules)}개")
-    for r in rules[:8]:
-        print(f"      {' + '.join(r['items'])}: {r['count']:,}명, 향상도 {r['lift']}")
+    basket_rules.print_rules(rules, "명")
 
     # 기온 구간별 '하루 환자 수': 시도-날짜마다 그날 기온 구간을 정하고, 구간별로 (환자 수 / 해당 시도-날짜 수)를 낸다.
     # 화재의 향상도처럼 '이 조건인 날은 평소의 몇 배'를 보여줘서, 예보 기온으로 알림을 판단할 때 쓴다.
@@ -185,17 +157,7 @@ def main() -> None:
                 if years is None or int(day[:4]) in years:
                     day_counts[temp_item(val)] += 1
         case_counts = Counter(i for r in records for i in r["basket"] if i.startswith("기온:"))
-        total_days = sum(day_counts.values())
-        total_cases = sum(case_counts.values())
-        base = total_cases / total_days if total_days else 0
-        for label in [b for _, b in TEMP_BANDS] + [TEMP_TOP]:
-            d, c = day_counts.get(label, 0), case_counts.get(label, 0)
-            temp_rate[label] = {
-                "sido_days": d,
-                "cases": c,
-                "cases_per_sido_day": round(c / d, 2) if d else None,
-                "vs_average": round((c / d) / base, 2) if d and base else None,
-            }
+        temp_rate = basket_rules.band_rates(day_counts, case_counts, [b for _, b in TEMP_BANDS] + [TEMP_TOP])
         print("      기온 구간별 시도 하루 평균 환자 수 (평균 대비):")
         for label, v in temp_rate.items():
             print(f"        {label}: {v['cases_per_sido_day']}명 ({v['vs_average']}배, {v['sido_days']:,}시도-일)")

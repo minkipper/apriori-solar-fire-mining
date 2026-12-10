@@ -887,14 +887,15 @@ body,
   }
 }
 
-/* ── 재난 탭: 폭염 (static/heat.js) ── */
+/* ── 전국 재난 탭: 폭염·한파·미세먼지 등 (static/hazards.js) ── */
+.hazard-pill { flex-wrap: wrap; max-width: calc(100vw - 28px); }
 .hazard-pill .pill-btn { font-weight: 700; }
-body.hazard-heat .floating-controls > :not(.hazard-pill) { display: none !important; }
-body.hazard-heat #search-box,
-body.hazard-heat #zoom-hint,
-body.hazard-heat #info-card { display: none !important; }
+body.hazard-nation .floating-controls > :not(.hazard-pill) { display: none !important; }
+body.hazard-nation #search-box,
+body.hazard-nation #zoom-hint,
+body.hazard-nation #info-card { display: none !important; }
 
-.heat-panel {
+.hz-panel {
   position: fixed;
   top: 64px;
   right: 14px;
@@ -908,30 +909,44 @@ body.hazard-heat #info-card { display: none !important; }
   box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18);
   padding: 14px 16px;
 }
-.heat-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
-.heat-head h2 { font-size: 16px; margin: 0; }
-.heat-summary { margin: 4px 0 8px; font-size: 13px; }
-.heat-legend { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 11px; color: #475569; margin-bottom: 8px; }
-.heat-legend-item { display: inline-flex; align-items: center; gap: 4px; }
-.heat-badge { color: #fff; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 8px; }
-.heat-region { border-top: 1px solid #e2e8f0; padding: 9px 0; transition: background 0.3s; }
-.heat-region.flash { background: #fef3c7; }
-.heat-region-head { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
-.heat-days { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: #334155; margin-top: 4px; }
-.heat-day { display: inline-flex; align-items: center; gap: 4px; }
-.heat-evidence { font-size: 12px; color: #334155; margin-top: 4px; }
-.heat-sub { font-size: 11px; color: #64748b; margin-top: 6px; }
-.heat-patterns { margin: 2px 0 0 16px; padding: 0; font-size: 12px; }
-.heat-patterns .muted, .heat-body .muted { color: #64748b; }
-.heat-warn { font-size: 12px; color: #9a3412; background: #fff7ed; border-radius: 8px; padding: 8px; }
-.heat-note { font-size: 11px; color: #64748b; margin-top: 10px; }
+.hz-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.hz-head h2 { font-size: 16px; margin: 0; }
+.hz-summary { margin: 4px 0 8px; font-size: 13px; }
+.hz-legend { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 11px; color: #475569; margin-bottom: 8px; }
+.hz-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+.hz-badge { color: #fff; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 8px; white-space: nowrap; flex-shrink: 0; }
+.hz-region { border-top: 1px solid #e2e8f0; padding: 9px 0; transition: background 0.3s; }
+.hz-region.flash { background: #fef3c7; }
+.hz-region-head { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
+.hz-days { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: #334155; margin-top: 4px; }
+.hz-day { display: inline-flex; align-items: center; gap: 4px; }
+.hz-evidence { font-size: 12px; color: #334155; margin-top: 4px; }
+.hz-sub { font-size: 11px; color: #64748b; margin-top: 6px; }
+.hz-patterns { margin: 2px 0 0 16px; padding: 0; font-size: 12px; }
+.hz-patterns .muted, .hz-body .muted { color: #64748b; }
+.hz-warn { font-size: 12px; color: #9a3412; background: #fff7ed; border-radius: 8px; padding: 8px; }
+.hz-note { font-size: 11px; color: #64748b; margin-top: 10px; }
 
-/* 알림 초안 (static/heat.js) */
-.heat-alerts { margin: 6px 0 4px; }
+/* 알림 초안 (static/hazards.js) */
+.hz-alerts { margin: 6px 0 4px; }
 .alert-item { border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 8px; margin-top: 6px; font-size: 12px; }
-.alert-item summary { cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.alert-item summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.alert-item summary strong, .alert-status { white-space: nowrap; }
+.hz-alerts > details > summary { cursor: pointer; font-size: 12px; color: #334155; font-weight: 600; }
+.hz-alerts > details > summary .muted { font-weight: 400; }
 .alert-item textarea { width: 100%; box-sizing: border-box; margin-top: 6px; font-size: 12px; font-family: inherit; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px; }
 .alert-actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .alert-status { margin-left: auto; font-size: 11px; color: #475569; }
 .alert-item.status-approved { border-color: #86efac; background: #f0fdf4; }
 .alert-item.status-dismissed { opacity: 0.6; }
+
+/* 좁은 화면: 재난 목록을 아래쪽 시트로 (버튼 줄 바로 위, 높이는 static/hazards.js의 placePanel이 맞춤) */
+@media (max-width: 780px) {
+  .hz-panel {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-height: 48vh;
+  }
+}
