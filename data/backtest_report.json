@@ -1,0 +1,124 @@
+{
+  "wildfire": {
+    "what": "산불 (건)",
+    "sido_days": 22950,
+    "cases": 2020,
+    "by_level": {
+      "낮음": {
+        "sido_days": 18885,
+        "cases": 1017,
+        "cases_per_sido_day": 0.05,
+        "vs_average": 0.61,
+        "ci95": [
+          0.56,
+          0.66
+        ],
+        "clear": true
+      },
+      "관심": {
+        "sido_days": 3860,
+        "cases": 916,
+        "cases_per_sido_day": 0.24,
+        "vs_average": 2.7,
+        "ci95": [
+          2.47,
+          2.92
+        ],
+        "clear": true
+      },
+      "주의": {
+        "sido_days": 205,
+        "cases": 87,
+        "cases_per_sido_day": 0.42,
+        "vs_average": 4.82,
+        "ci95": [
+          3.38,
+          6.26
+        ],
+        "clear": true
+      },
+      "경고": {
+        "sido_days": 0,
+        "cases": 0,
+        "cases_per_sido_day": null,
+        "vs_average": null,
+        "ci95": null,
+        "clear": false
+      }
+    },
+    "alert": {
+      "rule": "단계 2(주의) 이상",
+      "days_share": 0.009,
+      "cases_share": 0.043,
+      "hit_rate": 0.273,
+      "hit_rate_other_days": 0.065
+    },
+    "watch": {
+      "days_share": 0.177,
+      "cases_share": 0.497
+    }
+  },
+  "heat": {
+    "what": "온열질환자 (명)",
+    "sido_days": 5202,
+    "cases": 8164,
+    "by_level": {
+      "낮음": {
+        "sido_days": 2996,
+        "cases": 1001,
+        "cases_per_sido_day": 0.33,
+        "vs_average": 0.21,
+        "ci95": [
+          0.19,
+          0.24
+        ],
+        "clear": true
+      },
+      "관심": {
+        "sido_days": 1540,
+        "cases": 3950,
+        "cases_per_sido_day": 2.56,
+        "vs_average": 1.63,
+        "ci95": [
+          1.51,
+          1.76
+        ],
+        "clear": true
+      },
+      "주의": {
+        "sido_days": 429,
+        "cases": 1765,
+        "cases_per_sido_day": 4.11,
+        "vs_average": 2.62,
+        "ci95": [
+          2.29,
+          2.95
+        ],
+        "clear": true
+      },
+      "경고": {
+        "sido_days": 237,
+        "cases": 1448,
+        "cases_per_sido_day": 6.11,
+        "vs_average": 3.89,
+        "ci95": [
+          3.1,
+          4.69
+        ],
+        "clear": true
+      }
+    },
+    "alert": {
+      "rule": "단계 2(주의) 이상",
+      "days_share": 0.128,
+      "cases_share": 0.394,
+      "hit_rate": 0.827,
+      "hit_rate_other_days": 0.35
+    },
+    "watch": {
+      "days_share": 0.424,
+      "cases_share": 0.877
+    },
+    "basis": "최고기온 (체감온도 파일 없음)"
+  }
+}
