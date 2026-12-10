@@ -265,6 +265,7 @@ def actions_dry(r: Reading) -> list[str]:
 
 _json_cache: dict[Path, tuple[float, dict[str, Any]]] = {}
 MIN_CAUSE_FIRES = 10  # 시도 원인 비율은 원인이 확인된 산불이 이만큼 있을 때만 보인다
+MIN_BAND_DAYS = 30  # 실효습도 구간 배수는 그 구간인 시도-날이 이만큼 있을 때만 보인다
 
 
 def _cached_json(path: Path) -> dict[str, Any]:
@@ -312,7 +313,7 @@ def wildfire_context(sido: str, day: dict[str, Any]) -> dict[str, Any]:
         evidence = f"{m}월은 산불이 평균보다 {more}이에요 (평균 달의 {rate['vs_average']}배, 산림청 산불통계 {period})"
     he_band = _humidity_band(day.get("values", {}).get("he"))
     he_rate = (data.get("humidity_rate") or {}).get(he_band or "", {})
-    if he_rate.get("vs_average"):
+    if he_rate.get("vs_average") and he_rate.get("sido_days", 0) >= MIN_BAND_DAYS:  # 날이 너무 적은 구간(예: 25% 이하 1일)은 빼기
         evidence = (evidence + " · " if evidence else "") + f"실효습도가 이 정도인 날은 산불이 평균의 {he_rate['vs_average']}배"
     by_sido = (data.get("sido_causes") or {}).get(sido) or {}
     known = by_sido.get("known", 0)
