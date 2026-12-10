@@ -12,12 +12,14 @@ FIRE_CARD(건물 화재 지도로 가는 카드) 정도다.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from typing import Any
 
 from scripts import forecast_hazards as fh
 from scripts import seoul_districts as sd
 
 PLACE_SET = "seoul_gu"  # forecast_hazards.PLACE_SETS의 키
+log = logging.getLogger(__name__)
 
 # 같은 단계일 때 카드 순서. 여기 없는 재난은 뒤에 붙는다
 LOCAL_ORDER = ("heat", "cold", "air", "rain", "wind", "dry")
@@ -112,14 +114,17 @@ def get_home(gu: str | None) -> dict[str, Any]:
     """이 구의 오늘 재난 카드. 순서: 단계가 높은 것 → LOCAL_ORDER. 철이 아니거나 낮음이면 ok 목록."""
     gu = sd.normalize_gu(gu)
     entries, errors = [], []
+    last_exc: Exception | None = None
     for spec in local_specs():
         try:
             raw = _raw(spec)
             entries.append(_hazard_entry(spec, raw, _days(raw), gu))
-        except Exception as exc:  # 대기질 서버만 안 될 때 등: 나머지 재난은 보여준다
-            errors.append({"key": spec.key, "name": spec.name, "error": str(exc)})
+        except Exception as exc:  # 대기질 서버만 안 될 때 등: 나머지 재난은 보여준다 (자세한 내용은 기록에만)
+            log.warning("%s 예보 실패: %r", spec.key, exc)
+            errors.append({"key": spec.key, "name": spec.name})
+            last_exc = exc
     if not entries and errors:
-        raise RuntimeError(errors[0]["error"])
+        raise RuntimeError("모든 재난 예보를 받지 못했습니다.") from last_exc
     order = {s.key: k for k, s in enumerate(local_specs())}
     entries.sort(key=lambda e: (-(e["today"]["rank"] if e["in_season"] else -1), order[e["key"]]))
     watch = [e for e in entries if e["in_season"] and e["today"]["rank"] >= 1]

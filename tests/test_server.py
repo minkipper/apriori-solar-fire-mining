@@ -22,6 +22,7 @@ from fakes import start_server  # noqa: E402
 
 import server  # noqa: E402  (fakes가 저장소 맨 위 폴더를 sys.path에 넣는다)
 from scripts import alert_service, env_config  # noqa: E402
+from scripts import forecast_hazards as fh  # noqa: E402
 
 
 class ServerApiTest(unittest.TestCase):
@@ -74,6 +75,19 @@ class ServerApiTest(unittest.TestCase):
         for path in ("/", "/static/local.js", "/data/seoul_gu.geojson"):
             with urllib.request.urlopen(self.base + path, timeout=10) as resp:
                 self.assertEqual(resp.status, 200, path)
+
+    def test_upstream_failure_is_logged_not_shown(self):
+        # 예보 서버 오류 내용(주소·키가 섞일 수 있음)은 서버 기록에만, 화면에는 정해진 문구만
+        fh._cache.clear()
+        with mock.patch.object(fh, "_request", side_effect=OSError("https://example.invalid/?key=SECRET")), \
+                self.assertLogs(level="WARNING") as logs:  # 재난별 경고(local_service)와 서버 오류 기록
+            status, data = self.get("/api/local/home", gu="강남구")
+            status2, data2 = self.get("/api/hazard/overview", hazard="cold")
+        self.assertEqual((status, data["error"]), (502, server.UPSTREAM_ERROR))
+        self.assertEqual((status2, data2["alerts"]), (502, []))
+        self.assertNotIn("SECRET", json.dumps([data, data2]))
+        self.assertTrue(any(r.name == "server" and r.levelname == "ERROR" for r in logs.records))
+        self.assertIn("SECRET", "\n".join(logs.output))
 
     def test_no_cors_headers(self):
         # 다른 사이트가 이 서버의 응답을 읽지 못하게 CORS를 열지 않는다

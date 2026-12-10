@@ -14,6 +14,7 @@ import argparse
 import hmac
 import ipaddress
 import json
+import logging
 import sys
 import urllib.error
 import urllib.parse
@@ -36,6 +37,11 @@ ALLOWED_WMTS_LAYERS = {
     "Hybrid": "png",
     "Satellite": "jpeg",
 }
+
+log = logging.getLogger("server")
+
+# 바깥 서비스(예보·브이월드) 실패나 예상 못 한 오류 때 화면에 보내는 말. 자세한 내용은 서버 기록(log)에만 남긴다
+UPSTREAM_ERROR = "날씨 예보나 브이월드에서 자료를 받지 못했습니다. 잠시 뒤 다시 시도해 주세요. (자세한 내용은 서버 기록)"
 
 ADMIN_TOKEN_NAME = "ALERT_ADMIN_TOKEN"  # .env 또는 환경변수. 정하면 알림 승인에 X-Admin-Token 헤더가 필요하다
 
@@ -101,6 +107,11 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_upstream_error(self, **extra: Any) -> None:
+        """except 블록 안에서 부른다: 예외 내용(주소·키가 섞일 수 있음)은 기록에만 남기고 화면에는 UPSTREAM_ERROR."""
+        log.exception("요청 처리 실패: %s", self.path)
+        self._send_json({"error": UPSTREAM_ERROR, **extra}, status=502)
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -119,8 +130,8 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
             try:
                 weather = vworld_service.fetch_live_weather(lat, lon)
                 self._send_json(weather)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, status=502)
+            except Exception:
+                self._send_upstream_error()
             return
 
         if path in ("/api/local/places", "/api/local/home", "/api/local/map"):
@@ -135,8 +146,8 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                     self._send_json(local_service.get_map((qs.get("hazard", [""])[0] or "").strip(), gu))
             except ValueError as exc:  # 모르는 구·재난 이름
                 self._send_json({"error": str(exc)}, status=400)
-            except Exception as exc:  # 예보 서버 연결 실패 등
-                self._send_json({"error": str(exc)}, status=502)
+            except Exception:  # 예보 서버 연결 실패 등
+                self._send_upstream_error()
             return
 
         if path == "/api/hazards":
@@ -161,8 +172,8 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                     self._send_json(overview)
             except ValueError as exc:
                 self._send_json({"error": str(exc), "alerts": []}, status=400)
-            except Exception as exc:  # 예보 서버 연결 실패 등
-                self._send_json({"error": str(exc), "alerts": []}, status=502)
+            except Exception:  # 예보 서버 연결 실패 등
+                self._send_upstream_error(alerts=[])
             return
 
         if path == "/api/vworld/status":
@@ -184,8 +195,8 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 else:
                     items = vworld_service.search_vworld_places(q, size=8)
                 self._send_json({"items": items})
-            except Exception as exc:
-                self._send_json({"error": str(exc), "items": []}, status=502)
+            except Exception:
+                self._send_upstream_error(items=[])
             return
 
         if path == "/api/vworld/buildings":
@@ -213,8 +224,8 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 else:
                     result = vworld_service.get_viewport_dataset(min_lon, min_lat, max_lon, max_lat)
                 self._send_json(result)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, status=502)
+            except Exception:
+                self._send_upstream_error()
             return
 
         if path.startswith("/api/vworld/wmts/"):
@@ -298,6 +309,7 @@ def main() -> None:
         help="브이월드 키 없이 저장된 조치원읍 건물 데이터와 공개 배경지도로 실행",
     )
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     key, _ = vworld_service.load_vworld_config()
     vworld_state = "활성화됨 (.env 키 감지)" if key else "미설정"
