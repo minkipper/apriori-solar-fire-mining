@@ -1,0 +1,1182 @@
+(() => {
+  "use strict";
+
+  const DEFAULT_CENTER = [37.5665, 126.9780];
+  const MAX_CACHE_SIZE = 40;
+
+  const GRADE_COLORS = {
+    "위험(A)": "#ef4444",
+    "경고(B)": "#f97316",
+    "주의(C)": "#eab308",
+    "보통(D)": "#38bdf8",
+    "안전(E)": "#22c55e",
+  };
+
+  const BASEMAPS = {
+    vworld_base: {
+      url: "/api/vworld/wmts/Base/{z}/{y}/{x}",
+      attribution: "&copy; 국토교통부 브이월드(V-World)",
+    },
+  };
+
+  const state = {
+    pcyData: null,
+    currentBuildings: null,
+    currentMeta: null,
+    weatherMode: "live",
+    temperature: null,
+    timeItem: "시간대:주간(06-18)",
+    seasonItem: "계절:봄",
+    humidity: 50,
+    wind: 2.5,
+    liveWeather: null,
+    lastWeatherLat: null,
+    lastWeatherLon: null,
+    showStations: true,
+    selectedId: null,
+    selectedFeature: null,
+    aiRequestToken: 0,
+    lshRequestToken: 0,
+    layerById: new Map(),
+    pcyCache: new Map(),
+    viewportCache: new Map(),
+    lshCache: new Map(),
+    aiChecklistCache: new Map(),
+  };
+
+  const el = {
+    searchInput: document.getElementById("search-input"),
+    btnSearch: document.getElementById("btn-search"),
+    searchResults: document.getElementById("search-results"),
+    statusText: document.getElementById("status-text"),
+    weatherRow: document.getElementById("weather-row"),
+    weatherText: document.getElementById("weather-text"),
+    btnResetLive: document.getElementById("btn-reset-live"),
+    btnToggleEnv: document.getElementById("btn-toggle-env"),
+    envPanel: document.getElementById("env-panel"),
+    envHumBadge: document.getElementById("env-hum-badge"),
+    sliderHumidity: document.getElementById("slider-humidity"),
+    sliderWind: document.getElementById("slider-wind"),
+    valHumidity: document.getElementById("val-humidity"),
+    valWind: document.getElementById("val-wind"),
+    btnOpenPcyModal: document.getElementById("btn-open-pcy-modal"),
+    btnToggleStations: document.getElementById("btn-toggle-stations"),
+    zoomHint: document.getElementById("zoom-hint"),
+    infoCard: document.getElementById("info-card"),
+    btnCloseInfo: document.getElementById("btn-close-info"),
+    icSub: document.getElementById("ic-sub"),
+    icGrade: document.getElementById("ic-grade"),
+    icName: document.getElementById("ic-name"),
+    icAddr: document.getElementById("ic-addr"),
+    icScoreBox: document.getElementById("ic-score-box"),
+    icScore: document.getElementById("ic-score"),
+    btnToggleScoreDetail: document.getElementById("btn-toggle-score-detail"),
+    icScoreDetail: document.getElementById("ic-score-detail"),
+    icPoiSection: document.getElementById("ic-poi-section"),
+    icPoiBox: document.getElementById("ic-poi-box"),
+    icPcyRules: document.getElementById("ic-pcy-rules"),
+    icLshBox: document.getElementById("ic-lsh-box"),
+    btnGenAiChecklist: document.getElementById("btn-gen-ai-checklist"),
+    icAiResult: document.getElementById("ic-ai-result"),
+    icList: document.getElementById("ic-list"),
+    pcyModal: document.getElementById("pcy-modal"),
+    pcyModalBody: document.getElementById("pcy-modal-body"),
+    btnClosePcyModal: document.getElementById("btn-close-pcy-modal"),
+  };
+
+  const canvasRenderer = L.canvas({ padding: 0.5 });
+  const map = L.map("map", {
+    center: DEFAULT_CENTER,
+    zoom: 16,
+    minZoom: 7,
+    maxZoom: 19,
+    preferCanvas: true,
+    renderer: canvasRenderer,
+  });
+
+  L.tileLayer(BASEMAPS.vworld_base.url, {
+    attribution: BASEMAPS.vworld_base.attribution,
+    maxZoom: 19,
+  }).addTo(map);
+
+  const buildingGroup = L.layerGroup().addTo(map);
+  const routeGroup = L.layerGroup().addTo(map);
+  const stationGroup = L.layerGroup().addTo(map);
+
+  let buildingLayer = null;
+  let moveTimer = null;
+  let abortCtrl = null;
+
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function gradeFromScore(score) {
+    if (score >= 75) return "위험(A)";
+    if (score >= 60) return "경고(B)";
+    if (score >= 45) return "주의(C)";
+    if (score >= 30) return "보통(D)";
+    return "안전(E)";
+  }
+
+  function getHumidityBasketItem() {
+    if (state.humidity < 30) return "습도:건조(<30)";
+    if (state.humidity < 60) return "습도:보통(30-60)";
+    return "습도:습함(60+)";
+  }
+
+  function synthesizeFallbackBasket(props) {
+    const items = [];
+    const u = props.usage || "";
+    if (u === "단독주택") items.push("장소대:주거", "장소중:단독주택");
+    else if (u === "공동주택") items.push("장소대:주거", "장소중:공동주택");
+    else if (u === "전통시장/상점가") items.push("장소대:판매,업무시설", "장소중:판매시설");
+    else if (u === "제1·2종 근린생활시설") items.push("장소대:생활서비스", "장소중:음식점");
+    else if (u === "창고/공장시설") items.push("장소대:산업시설", "장소중:공장시설");
+    else if (u === "교육연구시설") items.push("장소대:교육시설", "장소중:교육시설");
+    else items.push("장소대:판매,업무시설", "장소중:일반업무");
+
+    const stMap = {
+      철근콘크리트조: "구조(기둥벽):철근콘크리트조",
+      벽돌조: "구조(기둥벽):벽돌조",
+      일반철골조: "구조(기둥벽):철골조",
+      "경량철골조(샌드위치패널)": "구조(기둥벽):샌드위치패널조",
+      일반목구조: "구조(기둥벽):목조",
+    };
+    if (stMap[props.structure]) items.push(stMap[props.structure]);
+    if (props.roof_type) items.push(`구조(지붕):${props.roof_type}`);
+    const fl = Number(props.floors || 1);
+    items.push(fl <= 2 ? "건물규모:저층(1~2)" : fl <= 5 ? "건물규모:중층(3~5)" : "건물규모:고층(6+)");
+    items.push((props.dist_fire_station_m || 0) >= 2800 ? "출동도착:7분이상" : "출동도착:7분미만");
+    return items;
+  }
+
+  function getStaticBasket(props) {
+    return Array.isArray(props.static_basket) && props.static_basket.length > 0
+      ? props.static_basket
+      : synthesizeFallbackBasket(props);
+  }
+
+  function matchBuildingPcy(props) {
+    const rules = state.pcyData?.rules;
+    if (!rules || rules.length === 0) return [];
+
+    const staticItems = getStaticBasket(props);
+    const humItem = getHumidityBasketItem();
+    const cacheKey = `${staticItems.join("|")}#${state.timeItem}#${state.seasonItem}#${humItem}`;
+    if (state.pcyCache.has(cacheKey)) return state.pcyCache.get(cacheKey);
+
+    const basketSet = new Set([...staticItems, state.timeItem, state.seasonItem, humItem]);
+    const matched = [];
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      let ok = true;
+      for (let j = 0; j < rule.items.length; j++) {
+        if (!basketSet.has(rule.items[j])) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) matched.push(rule);
+    }
+    matched.sort((a, b) => b.max_ratio - a.max_ratio || b.total_fires - a.total_fires);
+    state.pcyCache.set(cacheKey, matched);
+    return matched;
+  }
+
+  function computeWeatherDelta(props) {
+    const h = state.humidity;
+    const w = state.wind;
+    let delta = 0;
+    if (h < 45) delta += (45 - h) * 0.14;
+    else if (h > 65) delta -= (h - 65) * 0.12;
+    if (w > 4) delta += (w - 4) * 0.75;
+    if (delta > 0) {
+      let mult = 1.0;
+      if ((props.neighbor_count_30m || 0) >= 4) mult += 0.15;
+      if (props.structure === "일반목구조" || props.structure === "경량철골조(샌드위치패널)") {
+        mult += 0.15;
+      }
+      delta *= mult;
+    }
+    return Math.round(delta);
+  }
+
+  function evaluateBuilding(props) {
+    const rawScore = Number(props.risk_score || 0);
+    const spatialBase =
+      Number(props.score_discard_max) === 40
+        ? clamp(Math.round(rawScore), 0, 40)
+        : clamp(Math.round(rawScore * 0.4), 0, 40);
+
+    const matchedRules = matchBuildingPcy(props);
+    const maxLift = matchedRules.length > 0 ? matchedRules[0].max_ratio : 1.0;
+    let pcyBonus = 0;
+    if (maxLift > 1.0) {
+      const secondaryBoost = matchedRules.length >= 3 ? 6 : matchedRules.length === 2 ? 3 : 0;
+      pcyBonus = clamp(Math.round(Math.log2(maxLift) * 19.0 + secondaryBoost), 0, 60);
+    }
+
+    const weatherDelta = computeWeatherDelta(props);
+    const dynamicScore = clamp(spatialBase + pcyBonus + weatherDelta, 0, 100);
+    const dynamicGrade = gradeFromScore(dynamicScore);
+    return {
+      dynamicScore,
+      dynamicGrade,
+      spatialBase,
+      pcyBonus,
+      weatherDelta,
+      maxLift,
+      matchedRules,
+    };
+  }
+
+  function smartFillOpacity(grade) {
+    if (grade === "위험(A)") return 0.85;
+    if (grade === "경고(B)") return 0.76;
+    if (grade === "주의(C)") return 0.64;
+    return 0.50;
+  }
+
+  function styleBuilding(feature, isHover = false) {
+    const p = feature.properties;
+    const { dynamicGrade } = evaluateBuilding(p);
+    const fillColor = GRADE_COLORS[dynamicGrade] || "#64748b";
+    const isSelected = state.selectedId === p.id;
+    const zoom = map.getZoom();
+
+    if (isSelected || isHover) {
+      return {
+        color: isSelected ? "#0f172a" : "#ffffff",
+        weight: isSelected ? 3 : 2,
+        opacity: 1,
+        fillColor,
+        fillOpacity: 0.92,
+      };
+    }
+
+    return {
+      color: "#1e293b",
+      weight: zoom >= 17 ? 0.8 : 0.4,
+      opacity: zoom >= 16 ? 0.65 : 0.3,
+      fillColor,
+      fillOpacity: smartFillOpacity(dynamicGrade),
+    };
+  }
+
+  function formatDist(m) {
+    if (m === undefined || m === null) return "-";
+    return m >= 1000 ? `${(m / 1000).toFixed(2)}km` : `${Math.round(m)}m`;
+  }
+
+  function formatPDisplay(rule) {
+    if (rule.p_display) return rule.p_display;
+    if (typeof rule.p_value === "number") {
+      if (rule.p_value === 0) return "< 1e-16";
+      if (rule.p_value < 0.0001) return rule.p_value.toExponential(2);
+      return rule.p_value.toFixed(4);
+    }
+    return "-";
+  }
+
+  function setStatusText(msg) {
+    if (el.statusText) {
+      el.statusText.textContent = msg;
+    }
+  }
+
+  function updateSummaryStatus(fromCache = false) {
+    if (!el.statusText) return;
+    const features = state.currentBuildings?.features || [];
+    const total = features.length;
+    if (total === 0) {
+      setStatusText("현재 화면에 조회된 건물이 없습니다.");
+      return;
+    }
+    let sum = 0;
+    let high = 0;
+    features.forEach((f) => {
+      const r = evaluateBuilding(f.properties);
+      sum += r.dynamicScore;
+      if (r.dynamicGrade === "위험(A)" || r.dynamicGrade === "경고(B)") high += 1;
+    });
+    const avg = (sum / total).toFixed(1);
+    const secLabel = fromCache ? "캐시" : `${state.currentMeta?.elapsed_sec ?? "-"}초`;
+    const poiCnt = state.currentMeta?.fire_poi_total || 0;
+    const poiPart = poiCnt > 0 ? ` · 화기업소 ${poiCnt.toLocaleString()}곳` : "";
+    setStatusText(`현재 화면 ${total.toLocaleString()}동 (${secLabel}) · 평균 ${avg}점 · 위험·경고 ${high.toLocaleString()}동${poiPart}`);
+  }
+
+  function getLshCacheKey(p) {
+    return `${p.id}#${p.usage || ""}#${p.name || ""}#${p.address || ""}#${state.timeItem}#${state.seasonItem}#${getHumidityBasketItem()}`;
+  }
+
+  function getAiCacheKey(p) {
+    return `${p.id}#${state.timeItem}#${state.seasonItem}#${state.humidity}#${state.wind}`;
+  }
+
+  function renderCaseCard(c, isRegionalCard = false) {
+    const simPct = Math.round((c.jaccard || 0) * 100);
+    const badgeLabel = isRegionalCard
+      ? `동일 지역 · 유사도 ${simPct}%`
+      : `유사도 ${simPct}%`;
+    const casPart = c.has_casualty ? ` · <strong style="color:#b91c1c;">${escapeHtml(c.casualties)}</strong>` : "";
+    return `
+      <div class="lsh-case-card ${isRegionalCard ? "regional" : ""}">
+        <div class="lsh-case-top">
+          <span class="lsh-sim-badge ${isRegionalCard ? "regional" : ""}">${badgeLabel}</span>
+          <span class="lsh-dmg-badge">${escapeHtml(c.property_display || "-")}</span>
+        </div>
+        <div class="lsh-case-title">${escapeHtml(c.date)} · ${escapeHtml(c.region)} (${escapeHtml(c.center || "-")})</div>
+        <div class="lsh-case-meta">
+          ${escapeHtml(c.place)} · ${escapeHtml(c.structure)}<br/>
+          원인: <strong>${escapeHtml(c.cause)}</strong> · 확산: ${escapeHtml(c.spread || "미상")}${casPart}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderLshCasesResult(data) {
+    if (!el.icLshBox) return;
+    const reg = data.regional || {};
+    const lshCases = data.lsh_similar_cases || [];
+
+    const regTotal = Number(reg.total_fires_6yr || 0);
+    const purposePart = reg.purpose_label ? ` · 동일 목적(<strong>${escapeHtml(reg.purpose_label)}</strong>)` : "";
+    const regBanner =
+      regTotal > 0
+        ? `<div class="lsh-region-banner">
+            📍 <strong>${escapeHtml(reg.region_label)}</strong>${purposePart} 6개년 화재 <strong>${regTotal.toLocaleString()}건</strong>
+            (대형·인명피해 ${(reg.heavy_or_casualty_fires || 0).toLocaleString()}건) · 주요 원인: <strong>${escapeHtml(reg.top_cause)}</strong>
+          </div>`
+        : `<div class="lsh-region-banner">📍 <strong>${escapeHtml(reg.region_label || "해당 권역")}</strong> 내 동일 목적(${escapeHtml(reg.purpose_label || "동일 용도")}) 6개년 화재 이력이 없습니다.</div>`;
+
+    const regCasesHtml =
+      Array.isArray(reg.cases) && reg.cases.length > 0
+        ? `<div class="lsh-sub-title">해당 지역 내 가장 유사한 실제 화재 이력</div>
+           <div class="lsh-case-list">${reg.cases.map((c) => renderCaseCard(c, true)).join("")}</div>`
+        : "";
+
+    const natCasesHtml =
+      lshCases.length > 0
+        ? `<div class="lsh-sub-title">전국 유사 화재</div>
+           <div class="lsh-case-list">${lshCases.map((c) => renderCaseCard(c, false)).join("")}</div>`
+        : '<p class="muted-note">유사한 전국 과거 화재 사례를 찾지 못했습니다.</p>';
+
+    el.icLshBox.innerHTML = `${regBanner}${regCasesHtml}${natCasesHtml}`;
+  }
+
+  async function fetchSimilarFireCases(p) {
+    if (!el.icLshBox) return;
+    const cacheKey = getLshCacheKey(p);
+    if (state.lshCache.has(cacheKey)) {
+      renderLshCasesResult(state.lshCache.get(cacheKey));
+      return;
+    }
+
+    const token = ++state.lshRequestToken;
+    el.icLshBox.innerHTML =
+      '<div class="ai-loading">소방청 6개년 건축물 화재 데이터에서 해당 지역 이력과 유사 사례를 검색 중...</div>';
+
+    try {
+      const resp = await fetch("/api/fires/similar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          static_basket: getStaticBasket(p),
+          env_items: [state.timeItem, state.seasonItem, getHumidityBasketItem()],
+          address: p.address || "",
+          subdistrict: p.subdistrict || "",
+          nearest_fire_station: p.nearest_fire_station || "",
+          usage: p.usage || "",
+          building_name: p.name || "",
+          fire_poi_types: p.fire_poi_types || [],
+          top_k: 3,
+        }),
+      });
+      const data = await resp.json();
+      if (token !== state.lshRequestToken) return;
+      if (!resp.ok || data.error) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      state.lshCache.set(cacheKey, data);
+      renderLshCasesResult(data);
+    } catch (err) {
+      if (token !== state.lshRequestToken) return;
+      el.icLshBox.innerHTML = `<div class="ai-error">유사 화재 사례 조회 실패: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function renderAiChecklist(data) {
+    if (!el.icAiResult) return;
+    const summary = escapeHtml(data.summary || "");
+    const items = Array.isArray(data.items) ? data.items : [];
+    const itemsHtml = items
+      .map((it) => {
+        const prio = escapeHtml(it.priority || "중요");
+        const prioClass = prio === "긴급" ? "urgent" : prio === "권장" ? "normal" : "important";
+        return `
+          <label class="ai-check-item">
+            <input type="checkbox" />
+            <div class="ai-check-content">
+              <div class="ai-check-top">
+                <span class="ai-prio-badge ${prioClass}">${prio}</span>
+                <strong>${escapeHtml(it.title || "")}</strong>
+              </div>
+              <p>${escapeHtml(it.detail || "")}</p>
+            </div>
+          </label>
+        `;
+      })
+      .join("");
+    const modelTag = data.model ? `<div class="ai-model-meta">생성 모델: Upstage ${escapeHtml(data.model)} (유사 사례 근거 반영)</div>` : "";
+    el.icAiResult.innerHTML = `
+      ${summary ? `<div class="ai-summary">${summary}</div>` : ""}
+      <div class="ai-check-list">${itemsHtml}</div>
+      ${modelTag}
+    `;
+  }
+
+  function syncAiChecklistPanel(p) {
+    if (!el.icAiResult || !el.btnGenAiChecklist) return;
+    const key = getAiCacheKey(p);
+    el.btnGenAiChecklist.disabled = false;
+    if (state.aiChecklistCache.has(key)) {
+      el.btnGenAiChecklist.textContent = "다시 생성";
+      renderAiChecklist(state.aiChecklistCache.get(key));
+    } else {
+      el.btnGenAiChecklist.textContent = "체크리스트 생성";
+      el.icAiResult.innerHTML =
+        '<p class="muted-note">버튼을 누르면 PCY·본페로니 분석과 위 실제 유사 화재 사례를 함께 근거로 Solar AI가 맞춤 체크리스트를 생성합니다.</p>';
+    }
+  }
+
+  async function requestAiChecklist() {
+    if (!state.selectedFeature || !el.icAiResult || !el.btnGenAiChecklist) return;
+    const p = state.selectedFeature.properties;
+    const ev = evaluateBuilding(p);
+    const cacheKey = getAiCacheKey(p);
+    const lshKey = getLshCacheKey(p);
+    const token = ++state.aiRequestToken;
+
+    el.btnGenAiChecklist.disabled = true;
+    el.btnGenAiChecklist.textContent = "생성 중...";
+    el.icAiResult.innerHTML =
+      '<div class="ai-loading">Solar AI가 건물 속성, 본페로니 검증 규칙, 실제 지역·LSH 유사 화재 사례를 종합해 맞춤 체크리스트를 작성 중입니다...</div>';
+
+    let lshData = state.lshCache.get(lshKey);
+    if (!lshData) {
+      await fetchSimilarFireCases(p);
+      lshData = state.lshCache.get(lshKey);
+    }
+    const combinedCases = [
+      ...((lshData?.regional?.cases || []).slice(0, 2)),
+      ...((lshData?.lsh_similar_cases || []).slice(0, 2)),
+    ];
+
+    const payload = {
+      building: {
+        id: p.id,
+        name: p.name,
+        subdistrict: p.subdistrict,
+        address: p.address,
+        usage: p.usage,
+        structure: p.structure,
+        roof_type: p.roof_type,
+        built_year: p.built_year,
+        age: p.age,
+        floors: p.floors,
+        total_area_m2: Math.round(p.total_area_m2 || 0),
+        neighbor_count_30m: p.neighbor_count_30m || 0,
+        nearest_fire_station: p.nearest_fire_station,
+        dist_fire_station_m: p.dist_fire_station_m ? Math.round(p.dist_fire_station_m) : null,
+        dist_hydrant_m: p.dist_hydrant_m ? Math.round(p.dist_hydrant_m) : null,
+        fire_poi_count: p.fire_poi_count || 0,
+        fire_poi_types: p.fire_poi_types || [],
+        fire_poi_names: p.fire_poi_names || [],
+        risk_factors: p.risk_factors || [],
+      },
+      evaluation: {
+        dynamicScore: ev.dynamicScore,
+        dynamicGrade: ev.dynamicGrade,
+        spatialBase: ev.spatialBase,
+        pcyBonus: ev.pcyBonus,
+        weatherDelta: ev.weatherDelta,
+        maxLift: ev.maxLift,
+      },
+      environment: {
+        time: state.timeItem,
+        season: state.seasonItem,
+        humidity: state.humidity,
+        wind: state.wind,
+      },
+      matched_rules: ev.matchedRules.slice(0, 3).map((r) => ({
+        items: r.items,
+        primary_target: r.primary_target,
+        max_ratio: r.max_ratio,
+        top_cause: r.top_cause,
+        top_spread: r.top_spread,
+      })),
+      similar_cases: combinedCases,
+    };
+
+    try {
+      const resp = await fetch("/api/ai/checklist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (token !== state.aiRequestToken) return;
+      if (!resp.ok || data.error) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      state.aiChecklistCache.set(cacheKey, data);
+      renderAiChecklist(data);
+      el.btnGenAiChecklist.textContent = "다시 생성";
+    } catch (err) {
+      if (token !== state.aiRequestToken) return;
+      el.icAiResult.innerHTML = `<div class="ai-error">체크리스트 생성 실패: ${escapeHtml(err.message)}</div>`;
+      el.btnGenAiChecklist.textContent = "다시 시도";
+    } finally {
+      if (token === state.aiRequestToken) {
+        el.btnGenAiChecklist.disabled = false;
+      }
+    }
+  }
+
+  function showInfoCard(feature) {
+    const p = feature.properties;
+    const prevId = state.selectedId;
+    state.selectedId = p.id;
+    state.selectedFeature = feature;
+
+    if (prevId !== null && state.layerById.has(prevId)) {
+      const prev = state.layerById.get(prevId);
+      prev.setStyle(styleBuilding(prev.feature, false));
+    }
+    if (state.layerById.has(p.id)) {
+      const curr = state.layerById.get(p.id);
+      curr.setStyle(styleBuilding(curr.feature, true));
+    }
+
+    const {
+      dynamicScore,
+      dynamicGrade,
+      spatialBase,
+      pcyBonus,
+      weatherDelta,
+      matchedRules,
+    } = evaluateBuilding(p);
+    const gradeColor = GRADE_COLORS[dynamicGrade] || "#64748b";
+
+    el.icSub.textContent = p.subdistrict || "-";
+    el.icGrade.textContent = dynamicGrade;
+    el.icGrade.style.background = gradeColor;
+    el.icName.textContent = p.name || "건물";
+    el.icAddr.textContent = p.address || "-";
+    el.icScore.textContent = `${dynamicScore}`;
+    el.icScore.style.color = gradeColor;
+    el.icScoreBox.style.borderColor = gradeColor;
+
+    const scoreAge = Number(p.score_age || 0);
+    const scoreStructure = Number(p.score_structure || 0);
+    const scoreSpread = Number(p.score_spread || 0);
+    const scorePoi = Number(p.score_poi || p.fire_poi_score || 0);
+
+    if (el.icScoreDetail && el.btnToggleScoreDetail) {
+      if (prevId !== p.id) {
+        el.icScoreDetail.classList.add("hidden");
+        el.btnToggleScoreDetail.textContent = "상세 점수 보기";
+        el.btnToggleScoreDetail.classList.remove("active");
+      }
+
+      let pcyReasonHtml = "";
+      if (matchedRules.length === 0) {
+        pcyReasonHtml = "현재 건물 속성과 시간대·기상 조건에서 발동된 고위험 검증 규칙이 없어 <strong>0점</strong>이 반영되었습니다.";
+      } else {
+        const topRule = matchedRules[0];
+        const topPair = topRule.items.map((it) => `<code>${escapeHtml(it)}</code>`).join(" + ");
+        const baseLogPts = Math.round(Math.log2(topRule.max_ratio) * 19.0);
+        const overlapPts = matchedRules.length >= 3 ? 6 : matchedRules.length === 2 ? 3 : 0;
+        const overlapText =
+          overlapPts > 0
+            ? ` + 규칙 ${matchedRules.length}개 중첩 가점(<strong>+${overlapPts}점</strong>)`
+            : " (단일 규칙 발동, 중첩 가점 0점)";
+        const capNote = baseLogPts + overlapPts > 60 ? " → 최대 상한 60점 적용" : "";
+        pcyReasonHtml =
+          `가장 위험한 발동 규칙인 ${topPair}의 피해 위험이 평균의 <strong>${topRule.max_ratio.toFixed(2)}배</strong>여서 ` +
+          `배수 환산 점수(<strong>${baseLogPts}점</strong>)${overlapText}${capNote}으로 총 <strong>${pcyBonus}점</strong>이 산출되었습니다.`;
+      }
+
+      const weatherLine =
+        weatherDelta !== 0
+          ? `<div class="sd-weather">실시간 기상 보정 (습도 ${state.humidity}% · 풍속 ${Number(state.wind).toFixed(1)}m/s): <strong>${weatherDelta > 0 ? "+" : ""}${weatherDelta}점</strong></div>`
+          : "";
+
+      el.icScoreDetail.innerHTML = `
+        <div class="sd-block">
+          <div class="sd-head">
+            <span>물리 · 공간 실측 점수</span>
+            <strong>${spatialBase} / 40점</strong>
+          </div>
+          <div class="sd-breakdown">
+            노후도: <strong>${scoreAge}점</strong><span class="sd-max">/10</span> ·
+            구조 가연성: <strong>${scoreStructure}점</strong><span class="sd-max">/10</span> ·
+            20m 인접 밀집도: <strong>${scoreSpread}점</strong><span class="sd-max">/8</span> ·
+            입점 화기업소: <strong>${scorePoi}점</strong><span class="sd-max">/12</span>
+          </div>
+          <div class="sd-sub">
+            ${p.built_year ? `준공 ${p.age}년 경과` : "준공연도 미기재"} · ${escapeHtml(p.structure || "-")} · 외곽선 20m 내 ${p.neighbor_count_30m ?? 0}동 · 화기업소 ${p.fire_poi_count ?? 0}곳
+          </div>
+        </div>
+        <div class="sd-block">
+          <div class="sd-head">
+            <span>PCY 검증 규칙 점수</span>
+            <strong>${pcyBonus} / 60점</strong>
+          </div>
+          <div class="sd-pcy-reason">${pcyReasonHtml}</div>
+        </div>
+        ${weatherLine}
+      `;
+    }
+
+    const poiScore = scorePoi;
+
+    const poiCnt = Number(p.fire_poi_count || 0);
+    if (poiCnt > 0) {
+      const typesHtml = (p.fire_poi_types || [])
+        .map((t) => `<span class="poi-tag">${t}</span>`)
+        .join("");
+      el.icPoiBox.innerHTML = `
+        <div class="poi-head">
+          <span>발견된 화기 취급 업소 ${poiCnt}곳</span>
+          <span>발화 가중 +${poiScore}점</span>
+        </div>
+        <div class="poi-type-tags">${typesHtml}</div>
+      `;
+      el.icPoiSection.classList.remove("hidden");
+    } else {
+      el.icPoiSection.classList.add("hidden");
+    }
+
+    el.icPcyRules.innerHTML = "";
+    if (matchedRules.length === 0) {
+      el.icPcyRules.innerHTML = '<p class="muted-note">현재 조건에서 본페로니 유의성 검증을 통과한 고위험 PCY(k=2) 패턴 미발동</p>';
+    } else {
+      matchedRules.slice(0, 3).forEach((rule) => {
+        const card = document.createElement("div");
+        card.className = "pcy-rule-card";
+        const tagsHtml = rule.items.map((item) => `<span class="pcy-tag">${item}</span>`).join("");
+        card.innerHTML = `
+          <div class="pcy-rule-top">
+            <div class="pcy-tags">${tagsHtml}</div>
+            <span class="pcy-lift-badge">${rule.primary_target} ${rule.max_ratio.toFixed(1)}배</span>
+          </div>
+          <div class="pcy-stats-line">
+            소방청 ${rule.total_fires.toLocaleString()}건 중 대형재산 ${rule.count_prop}건(<strong>${rule.ratio_prop}배</strong>) · 인명피해 ${rule.count_cas}건(<strong>${rule.ratio_cas}배</strong>)<br/>
+            발화: <strong>${rule.top_cause}</strong> · 확산: <strong>${rule.top_spread}</strong>
+          </div>
+        `;
+        el.icPcyRules.appendChild(card);
+      });
+    }
+
+    fetchSimilarFireCases(p);
+    syncAiChecklistPanel(p);
+
+    const rows = [
+      ["주용도", p.usage || "-"],
+      ["주구조", p.structure || "-"],
+      ["지붕구조", p.roof_type || "-"],
+      ["준공연도", p.built_year ? `${p.built_year}년 (${p.age}년)` : "미기재"],
+      ["지상층수", p.floors ? `${p.floors}층` : "-"],
+      ["바닥 / 연면적", `${Math.round(p.footprint_area_m2 || 0).toLocaleString()}㎡ / ${Math.round(p.total_area_m2 || 0).toLocaleString()}㎡`],
+      ["화기 취급 업소", p.fire_poi_count > 0 ? `${p.fire_poi_count}곳 (${(p.fire_poi_types || []).join(", ")})` : "확인된 업소 없음"],
+      ["최근접 소방서", p.nearest_fire_station ? `${p.nearest_fire_station} (${formatDist(p.dist_fire_station_m)})` : "-"],
+      ["데이터 출처", p.data_source || "브이월드 GIS"],
+    ];
+
+    el.icList.innerHTML = "";
+    rows.forEach(([k, v]) => {
+      const dt = document.createElement("dt");
+      dt.textContent = k;
+      const dd = document.createElement("dd");
+      dd.textContent = v;
+      el.icList.append(dt, dd);
+    });
+
+    routeGroup.clearLayers();
+
+    el.infoCard.classList.remove("hidden");
+  }
+
+  function closeInfoCard() {
+    if (state.selectedId !== null && state.layerById.has(state.selectedId)) {
+      const prev = state.layerById.get(state.selectedId);
+      prev.setStyle(styleBuilding(prev.feature, false));
+    }
+    state.selectedId = null;
+    state.selectedFeature = null;
+    state.aiRequestToken += 1;
+    state.lshRequestToken += 1;
+    routeGroup.clearLayers();
+    el.infoCard.classList.add("hidden");
+  }
+
+  function renderBuildings(geojson) {
+    state.currentBuildings = geojson;
+    buildingGroup.clearLayers();
+    state.layerById.clear();
+    buildingLayer = null;
+
+    if (!geojson || !Array.isArray(geojson.features)) return;
+
+    buildingLayer = L.geoJSON(geojson, {
+      renderer: canvasRenderer,
+      style: (f) => styleBuilding(f, false),
+      onEachFeature: (feature, layer) => {
+        const p = feature.properties;
+        state.layerById.set(p.id, layer);
+
+        const ev = evaluateBuilding(p);
+        const pcyStr = ev.maxLift > 1.0 ? ` · 본페로니 PCY ${ev.maxLift.toFixed(1)}배` : "";
+        const poiTip = p.fire_poi_count > 0 ? `<br/>🔥 화기업소 ${p.fire_poi_count}곳 (${(p.fire_poi_types || []).slice(0, 2).join(", ")})` : "";
+        const tip = `<strong>${p.name || "건물"}</strong><br/>위험도 ${ev.dynamicScore}점 (${ev.dynamicGrade})${pcyStr}<br/>${p.usage || "-"} · ${p.floors || "-"}층 · ${p.built_year || "-"}년${poiTip}`;
+        layer.bindTooltip(tip, { sticky: true, direction: "top", className: "bldg-tooltip", offset: [0, -6] });
+
+        layer.on({
+          mouseover: () => layer.setStyle(styleBuilding(feature, true)),
+          mouseout: () => layer.setStyle(styleBuilding(feature, false)),
+          click: () => showInfoCard(feature),
+        });
+      },
+    }).addTo(buildingGroup);
+  }
+
+  function restyleAll() {
+    if (!buildingLayer) return;
+    buildingLayer.eachLayer((layer) => {
+      const feature = layer.feature;
+      const p = feature.properties;
+      layer.setStyle(styleBuilding(feature, false));
+      const ev = evaluateBuilding(p);
+      const pcyStr = ev.maxLift > 1.0 ? ` · 본페로니 PCY ${ev.maxLift.toFixed(1)}배` : "";
+      const poiTip = p.fire_poi_count > 0 ? `<br/>🔥 화기업소 ${p.fire_poi_count}곳 (${(p.fire_poi_types || []).slice(0, 2).join(", ")})` : "";
+      layer.setTooltipContent(
+        `<strong>${p.name || "건물"}</strong><br/>위험도 ${ev.dynamicScore}점 (${ev.dynamicGrade})${pcyStr}<br/>${p.usage || "-"} · ${p.floors || "-"}층 · ${p.built_year || "-"}년${poiTip}`
+      );
+    });
+    updateSummaryStatus(true);
+    if (state.selectedId !== null && state.layerById.has(state.selectedId)) {
+      showInfoCard(state.layerById.get(state.selectedId).feature);
+    }
+  }
+
+  function renderStations(stations) {
+    stationGroup.clearLayers();
+    (stations || []).forEach((st) => {
+      const marker = L.marker([st.lat, st.lon], {
+        icon: L.divIcon({
+          className: "station-pin",
+          html: `🚒 ${st.name}`,
+          iconSize: null,
+        }),
+      });
+      marker.bindPopup(`<strong>${st.name}</strong><br/>${st.address || ""}`);
+      marker.addTo(stationGroup);
+    });
+    if (state.showStations && !map.hasLayer(stationGroup)) stationGroup.addTo(map);
+    if (!state.showStations && map.hasLayer(stationGroup)) map.removeLayer(stationGroup);
+  }
+
+  function setCache(key, data) {
+    if (state.viewportCache.has(key)) state.viewportCache.delete(key);
+    state.viewportCache.set(key, data);
+    if (state.viewportCache.size > MAX_CACHE_SIZE) {
+      const oldest = state.viewportCache.keys().next().value;
+      state.viewportCache.delete(oldest);
+    }
+  }
+
+  function applyViewportData(data, fromCache = false) {
+    closeInfoCard();
+    state.currentMeta = data.meta || {};
+    if (data.too_many) {
+      state.currentBuildings = null;
+      buildingGroup.clearLayers();
+      stationGroup.clearLayers();
+      state.layerById.clear();
+      buildingLayer = null;
+      el.zoomHint.textContent = data.message || "지도를 확대하면 화재 위험도를 볼 수 있습니다.";
+      el.zoomHint.classList.remove("hidden");
+      setStatusText(data.message || "지도를 확대하면 화재 위험도를 볼 수 있습니다.");
+      return;
+    }
+    el.zoomHint.classList.add("hidden");
+    renderBuildings(data.buildings);
+    renderStations(data.stations);
+    updateSummaryStatus(fromCache);
+  }
+
+  async function fetchViewportBuildings() {
+    const zoom = map.getZoom();
+    if (zoom < 16) {
+      if (abortCtrl) abortCtrl.abort();
+      closeInfoCard();
+      state.currentBuildings = null;
+      buildingGroup.clearLayers();
+      stationGroup.clearLayers();
+      state.layerById.clear();
+      buildingLayer = null;
+      el.zoomHint.classList.remove("hidden");
+      setStatusText("지도를 확대하면 화재 위험도를 볼 수 있습니다.");
+      return;
+    }
+
+    el.zoomHint.classList.add("hidden");
+    const b = map.getBounds();
+    const bbox = [
+      b.getWest().toFixed(4),
+      b.getSouth().toFixed(4),
+      b.getEast().toFixed(4),
+      b.getNorth().toFixed(4),
+    ].join(",");
+
+    if (state.viewportCache.has(bbox)) {
+      applyViewportData(state.viewportCache.get(bbox), true);
+      return;
+    }
+
+    if (abortCtrl) abortCtrl.abort();
+    abortCtrl = new AbortController();
+    setStatusText("브이월드 건물 분석 중...");
+
+    try {
+      const resp = await fetch(`/api/vworld/buildings?bbox=${encodeURIComponent(bbox)}`, {
+        signal: abortCtrl.signal,
+      });
+      const data = await resp.json();
+      if (!resp.ok || data.error) {
+        setStatusText(data.error || "건물 조회 실패");
+        return;
+      }
+      setCache(bbox, data);
+      applyViewportData(data, false);
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      setStatusText(`조회 오류: ${err.message}`);
+    }
+  }
+
+  async function runSearch() {
+    const q = el.searchInput.value.trim();
+    if (!q) return;
+    el.searchResults.innerHTML = '<div class="sr-item muted">검색 중...</div>';
+    el.searchResults.classList.remove("hidden");
+
+    try {
+      const resp = await fetch(`/api/vworld/search?q=${encodeURIComponent(q)}`);
+      const data = await resp.json();
+      const rawItems = data.items || [];
+      const seenLabels = new Set();
+      const items = rawItems.filter((it) => {
+        const t = String(it.title || "").replace(/\s+/g, " ").trim();
+        const a = String(it.address || it.category || "").replace(/\s+/g, " ").trim();
+        const key = `${t}||${a}`;
+        if (seenLabels.has(key)) return false;
+        seenLabels.add(key);
+        return true;
+      });
+      if (items.length === 0) {
+        el.searchResults.innerHTML = `<div class="sr-item muted">${data.error || "검색 결과가 없습니다."}</div>`;
+        return;
+      }
+      el.searchResults.innerHTML = "";
+      items.forEach((it) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sr-item";
+        btn.innerHTML = `<strong>${it.title}</strong><span>${it.address || it.category || ""}</span>`;
+        btn.addEventListener("click", () => {
+          el.searchResults.classList.add("hidden");
+          map.flyTo([it.lat, it.lon], 17, { duration: 0.7 });
+        });
+        el.searchResults.appendChild(btn);
+      });
+    } catch (err) {
+      el.searchResults.innerHTML = `<div class="sr-item muted">검색 오류: ${err.message}</div>`;
+    }
+  }
+
+  function renderPcyReportModal() {
+    if (!state.pcyData) {
+      el.pcyModalBody.innerHTML = "<p class='muted-note'>PCY + 본페로니 규칙 데이터를 불러오지 못했습니다.</p>";
+      return;
+    }
+    const meta = state.pcyData.metadata;
+    const bench = meta.benchmark || {};
+    const pc = bench.pcy || {};
+    const bonf = meta.bonferroni || {};
+    const topRules = (state.pcyData.rules || []).slice(0, 8);
+
+    const rowsHtml = topRules
+      .map(
+        (r, i) => `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${r.items.join(" + ")}</td>
+          <td><strong>${r.max_ratio.toFixed(1)}배</strong> (${r.primary_target})</td>
+          <td><code>p ${formatPDisplay(r)}</code></td>
+          <td>${r.top_cause}</td>
+        </tr>
+      `
+      )
+      .join("");
+
+    el.pcyModalBody.innerHTML = `
+      <div class="bench-grid">
+        <div class="bench-kpi"><span>6개년 건축물 화재 인덱싱</span><strong>148,338건</strong></div>
+        <div class="bench-kpi"><span>본페로니 검증 규칙 (p &lt; 0.000117)</span><strong>${meta.rule_count}개</strong></div>
+        <div class="bench-kpi"><span>MinHash 서명 · LSH 구성</span><strong>40 해시 (b=10, r=4)</strong></div>
+        <div class="bench-kpi"><span>평균 LSH 후보 탐색 절감률</span><strong>약 95-99% 절감</strong></div>
+      </div>
+
+      <div class="discard-box">
+        <strong>MMDS 3단계 결합 파이프라인 (§6.3 PCY → §1.2 본페로니 → §3.3-3.4 MinHash &amp; LSH):</strong><br/>
+        1) <code>PCY (k=2)</code> 해시 버킷(${(pc.n_buckets || 32771).toLocaleString()}개)과 비트맵으로 빈발 후보 쌍 압축<br/>
+        2) <code>본페로니 보정</code>(단측 Fisher 정확검정, <code>p &lt; 0.05 / ${bonf.m_candidates || 426}</code>)으로 가짜·소표본 규칙 14개 제거 → 검증된 <strong>${meta.rule_count}개</strong> 규칙만 채택<br/>
+        3) 채택된 본페로니 규칙을 특징 토큰으로 확장한 뒤 <strong>40-해시 MinHash 서명 + 10-밴드 LSH</strong>로 148,338건 과거 화재 중 가장 유사한 실제 사례와 해당 시군구·관할센터 이력을 실시간 조회하고 <strong>Upstage Solar AI</strong> 브리핑의 근거로 결합합니다.
+      </div>
+
+      <h3>주요 본페로니 검증 통과 k=2 복합 화재 위험 쌍 (상위 8개)</h3>
+      <table class="bench-table">
+        <thead>
+          <tr><th>#</th><th>k=2 조건 쌍</th><th>위험 배수(Lift)</th><th>유의확률(p-value)</th><th>주요 발화요인</th></tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+  }
+
+  function getTimeShortLabel(item) {
+    if (item.includes("심야")) return "심야";
+    if (item.includes("야간")) return "야간";
+    return "주간";
+  }
+
+  function getSeasonShortLabel(item) {
+    return item.replace("계절:", "") || "봄";
+  }
+
+  function updateWeatherBanner() {
+    const tLabel = getTimeShortLabel(state.timeItem);
+    const sLabel = getSeasonShortLabel(state.seasonItem);
+    const tempPart =
+      state.temperature !== null && state.temperature !== undefined
+        ? `${Number(state.temperature).toFixed(1)}°C · `
+        : "";
+    if (state.weatherMode === "live") {
+      el.weatherText.textContent = `실시간 기상: ${tempPart}습도 ${state.humidity}% · 풍속 ${Number(state.wind).toFixed(1)}m/s (${tLabel}·${sLabel})`;
+      el.btnResetLive.classList.add("hidden");
+    } else {
+      el.weatherText.textContent = `시뮬레이션 중: 습도 ${state.humidity}% · 풍속 ${Number(state.wind).toFixed(1)}m/s (${tLabel}·${sLabel})`;
+      el.btnResetLive.classList.remove("hidden");
+    }
+  }
+
+  function applyLiveWeatherData(w) {
+    state.liveWeather = w;
+    if (typeof w.temperature === "number") state.temperature = w.temperature;
+    if (typeof w.humidity === "number") state.humidity = clamp(Math.round(w.humidity), 0, 100);
+    if (typeof w.wind_speed === "number") state.wind = clamp(Number(w.wind_speed), 0, 25);
+    if (w.time_item) state.timeItem = w.time_item;
+    if (w.season_item) state.seasonItem = w.season_item;
+
+    el.sliderHumidity.value = state.humidity;
+    el.sliderWind.value = state.wind;
+    document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+    updateEnvUiSync();
+  }
+
+  async function fetchLiveWeatherForCenter(force = false) {
+    const c = map.getCenter();
+    if (
+      !force &&
+      state.lastWeatherLat !== null &&
+      Math.abs(c.lat - state.lastWeatherLat) < 0.02 &&
+      Math.abs(c.lng - state.lastWeatherLon) < 0.02
+    ) {
+      return;
+    }
+    try {
+      const resp = await fetch(`/api/weather?lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}`);
+      if (!resp.ok) throw new Error("weather fetch failed");
+      const w = await resp.json();
+      state.lastWeatherLat = c.lat;
+      state.lastWeatherLon = c.lng;
+      if (force || state.weatherMode === "live") {
+        applyLiveWeatherData(w);
+        if (state.currentBuildings) restyleAll();
+      }
+    } catch {
+      if (state.temperature === null) updateWeatherBanner();
+    }
+  }
+
+  function updateEnvUiSync() {
+    el.valHumidity.textContent = `${state.humidity}%`;
+    el.valWind.textContent = `${Number(state.wind).toFixed(1)} m/s`;
+    el.envHumBadge.textContent = getHumidityBasketItem();
+    document.querySelectorAll("#time-seg .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.time === state.timeItem);
+    });
+    document.querySelectorAll("#season-seg .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.season === state.seasonItem);
+    });
+    updateWeatherBanner();
+  }
+
+  function bindEvents() {
+    el.btnSearch.addEventListener("click", runSearch);
+    el.searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runSearch();
+      }
+    });
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#search-box")) el.searchResults.classList.add("hidden");
+    });
+
+    el.btnToggleEnv.addEventListener("click", () => {
+      const hidden = el.envPanel.classList.toggle("hidden");
+      el.btnToggleEnv.classList.toggle("active", !hidden);
+    });
+
+    el.btnResetLive.addEventListener("click", () => {
+      state.weatherMode = "live";
+      if (state.liveWeather) {
+        applyLiveWeatherData(state.liveWeather);
+        restyleAll();
+      }
+      fetchLiveWeatherForCenter(true);
+    });
+
+    document.querySelectorAll("#time-seg .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+        state.weatherMode = "sim";
+        state.timeItem = btn.dataset.time;
+        updateEnvUiSync();
+        restyleAll();
+      });
+    });
+
+    document.querySelectorAll("#season-seg .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+        state.weatherMode = "sim";
+        state.seasonItem = btn.dataset.season;
+        updateEnvUiSync();
+        restyleAll();
+      });
+    });
+
+    el.sliderHumidity.addEventListener("input", () => {
+      document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+      state.weatherMode = "sim";
+      state.humidity = Number(el.sliderHumidity.value);
+      updateEnvUiSync();
+      restyleAll();
+    });
+
+    el.sliderWind.addEventListener("input", () => {
+      document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+      state.weatherMode = "sim";
+      state.wind = Number(el.sliderWind.value);
+      updateEnvUiSync();
+      restyleAll();
+    });
+
+    document.querySelectorAll(".preset-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.weatherMode = "sim";
+        state.timeItem = btn.dataset.time;
+        state.seasonItem = btn.dataset.season;
+        state.humidity = Number(btn.dataset.humidity);
+        state.wind = Number(btn.dataset.wind);
+        el.sliderHumidity.value = state.humidity;
+        el.sliderWind.value = state.wind;
+        updateEnvUiSync();
+        restyleAll();
+      });
+    });
+
+    el.btnToggleStations.addEventListener("click", () => {
+      state.showStations = !state.showStations;
+      el.btnToggleStations.classList.toggle("active", state.showStations);
+      if (state.showStations) stationGroup.addTo(map);
+      else map.removeLayer(stationGroup);
+    });
+
+    el.btnCloseInfo.addEventListener("click", closeInfoCard);
+    if (el.btnToggleScoreDetail && el.icScoreDetail) {
+      el.btnToggleScoreDetail.addEventListener("click", () => {
+        const hidden = el.icScoreDetail.classList.toggle("hidden");
+        el.btnToggleScoreDetail.textContent = hidden ? "상세 점수 보기" : "상세 점수 닫기";
+        el.btnToggleScoreDetail.classList.toggle("active", !hidden);
+      });
+    }
+    if (el.btnGenAiChecklist) {
+      el.btnGenAiChecklist.addEventListener("click", requestAiChecklist);
+    }
+
+    el.btnOpenPcyModal.addEventListener("click", () => {
+      renderPcyReportModal();
+      el.pcyModal.classList.remove("hidden");
+    });
+    el.btnClosePcyModal.addEventListener("click", () => el.pcyModal.classList.add("hidden"));
+    el.pcyModal.addEventListener("click", (e) => {
+      if (e.target === el.pcyModal) el.pcyModal.classList.add("hidden");
+    });
+
+    map.on("moveend", () => {
+      clearTimeout(moveTimer);
+      moveTimer = setTimeout(() => {
+        fetchViewportBuildings();
+        fetchLiveWeatherForCenter(false);
+      }, 200);
+    });
+    map.on("zoomend", restyleAll);
+  }
+
+  async function init() {
+    bindEvents();
+    updateEnvUiSync();
+    await Promise.all([
+      (async () => {
+        try {
+          const pResp = await fetch("data/jochiwon_pcy_bonferroni_rules.json");
+          state.pcyData = pResp.ok ? await pResp.json() : null;
+        } catch {
+          state.pcyData = null;
+        }
+      })(),
+      fetchLiveWeatherForCenter(true),
+    ]);
+    await fetchViewportBuildings();
+  }
+
+  init();
+})();
