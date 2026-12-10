@@ -92,6 +92,19 @@ class LocalHomeUiTest(unittest.TestCase):
         self.assertAlmostEqual(box["width"], 390, delta=2)
         self.assertEqual(self.errors, [])
 
+    def test_outside_names_are_not_run_as_html(self):
+        # 브이월드 검색 결과의 이름·주소에 HTML이 섞여 와도 글자로만 보여야 한다 (static/app.js esc)
+        page = self.open({"width": 1300, "height": 850})
+        evil = '<img src=x onerror="window.__xss=1">'
+        page.route("**/api/vworld/search*", lambda route: route.fulfill(json={"items": [{"title": evil, "address": evil, "lat": 36.6, "lon": 127.3}]}))
+        page.click(".home-card.fire")
+        page.fill("#search-input", "원리")
+        page.press("#search-input", "Enter")
+        page.wait_for_selector("#search-results .sr-item strong")
+        self.assertIn(evil, page.inner_text("#search-results"))
+        self.assertEqual(page.locator("#search-results img").count(), 0)
+        self.assertFalse(page.evaluate("window.__xss === 1"))
+
 
 def _is_tile(url: str) -> bool:
     import re

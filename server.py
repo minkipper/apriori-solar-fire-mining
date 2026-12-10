@@ -2,7 +2,8 @@
 
 - 첫 화면은 서울 구 하나를 기준으로 한 재난 홈 (/api/local/*, static/local.js)
 
-- 정적 HTML/CSS/JS 및 GeoJSON 파일을 UTF-8과 CORS 헤더로 서빙
+- 화면 파일은 공개 목록(is_public_path)에 있는 것만 내보낸다. 저장소 폴더에는 .env(키), .git, 원본 CSV(개인 단위 기록)가 있다
+- 주소창 호스트가 IP·localhost·ALLOWED_HOSTS일 때만 응답한다 (host_allowed, DNS 리바인딩 막기)
 - 서버 측 .env의 VWORLD_API_KEY를 안전하게 프록시하여 전국 건물(GIS건물통합정보), 장소/주소 검색, 공식 배경지도 타일 제공
 - 화면과 API는 같은 주소에서만 쓴다 (다른 사이트에 CORS를 열지 않는다). 알림 승인은 decide_rejection 규칙을 통과해야 한다
 - `--demo`: 브이월드 키 없이 저장된 조치원읍 스냅샷과 공개 배경지도로 실행 (scripts/demo_data.py)
@@ -15,6 +16,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import posixpath
 import sys
 import urllib.error
 import urllib.parse
@@ -29,6 +31,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from scripts import alert_service, demo_data, env_config, hazard_registry, local_service, vworld_service  # noqa: E402
+from scripts import seoul_districts  # noqa: E402
 
 ALLOWED_WMTS_LAYERS = {
     "Base": "png",
@@ -39,6 +42,53 @@ ALLOWED_WMTS_LAYERS = {
 }
 
 log = logging.getLogger("server")
+
+# 브라우저에 내보내는 파일. 이 밖의 파일과 폴더 목록은 404다.
+# 저장소 폴더를 통째로 열면 .env(API 키), .git, data/의 원본 CSV(성별·나이·시군구가 든 개인 단위 기록)가 새어 나간다.
+# 화면이 새 파일을 직접 받아야 하면 여기에 더한다.
+PUBLIC_FILES = {"/", "/index.html"}
+PUBLIC_DATA = {
+    "/" + seoul_districts.BOUNDARY_URL,  # 서울 구 경계 (static/local.js)
+    "/data/jochiwon_pcy_rules.json",  # 건물 화재 규칙 (static/app.js)
+    "/data/validation_report.json",
+    "/data/casualty_tree.json",
+}
+PUBLIC_DIRS = {"/static/": (".js", ".css")}  # 바로 아래 파일만, 이 확장자만
+SEARCH_MAX_CHARS = 100
+CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)  # 응답을 쓰는 중 브라우저가 연결을 끊음
+
+
+def is_public_path(url_path: str) -> bool:
+    """주소의 경로(%-인코딩 그대로)가 공개 목록에 있으면 True. '..', 역슬래시, 숨김 파일은 받지 않는다."""
+    path = urllib.parse.unquote(url_path)
+    if "\\" in path or "\x00" in path or posixpath.normpath(path) != path:
+        return False
+    if path in PUBLIC_FILES or path in PUBLIC_DATA:
+        return True
+    for prefix, extensions in PUBLIC_DIRS.items():
+        name = path[len(prefix):]
+        if path.startswith(prefix) and name and "/" not in name and not name.startswith(".") and name.endswith(extensions):
+            return True
+    return False
+
+
+def host_allowed(host_header: str | None) -> bool:
+    """DNS 리바인딩 막기: 다른 사이트가 자기 도메인을 127.0.0.1로 돌려 이 서버를 읽지 못하게,
+    Host가 IP 숫자, localhost, 또는 .env의 ALLOWED_HOSTS(쉼표로 구분)에 있는 이름일 때만 받는다."""
+    if not host_header:  # Host를 안 보내는 도구(HTTP/1.0). 브라우저는 늘 보낸다
+        return True
+    hostname = (urllib.parse.urlsplit("//" + host_header).hostname or "").lower()
+    if not hostname:
+        return False
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        pass
+    allowed = {h.strip().lower() for h in env_config.env_value("ALLOWED_HOSTS").split(",") if h.strip()}
+    return hostname in allowed
 
 # 바깥 서비스(예보·브이월드) 실패나 예상 못 한 오류 때 화면에 보내는 말. 자세한 내용은 서버 기록(log)에만 남긴다
 UPSTREAM_ERROR = "날씨 예보나 브이월드에서 자료를 받지 못했습니다. 잠시 뒤 다시 시도해 주세요. (자세한 내용은 서버 기록)"
@@ -52,6 +102,10 @@ def _is_loopback(client_ip: str) -> bool:
     except ValueError:
         return False
     return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+
+
+def _is_loopback_host(host: str) -> bool:
+    return host == "localhost" or _is_loopback(host)
 
 
 def decide_rejection(headers: Any, client_ip: str, admin_token: str) -> tuple[int, str] | None:
@@ -92,20 +146,55 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
         ".geojson": "application/geo+json; charset=utf-8",
     }
 
+    server_version = "DisasterHome"  # 응답 헤더에 Python 버전을 드러내지 않는다
+    sys_version = ""
+
     def end_headers(self) -> None:
         # CORS 헤더는 보내지 않는다: 화면이 같은 주소에서 API를 부르므로 필요 없고,
         # 열어 두면 다른 사이트가 브이월드 키로 건물·검색을 부르거나 알림을 승인할 수 있다
         if not getattr(self, "_custom_cache", False):
             self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")  # 다른 사이트가 화면을 틀에 넣어 승인 버튼을 누르게 하지 못하게
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         super().end_headers()
+
+    def parse_request(self) -> bool:
+        # 모든 요청(GET·HEAD·POST)이 여기를 지난다
+        if not super().parse_request():
+            return False
+        if not host_allowed(self.headers.get("Host")):
+            self.send_error(403, "Host not allowed")
+            return False
+        return True
+
+    def send_head(self):  # type: ignore[override]
+        # 정적 파일은 do_GET과 do_HEAD 모두 여기를 지난다: 공개 목록에 없으면 404
+        if not is_public_path(urllib.parse.urlparse(self.path).path):
+            self.send_error(404, "Not Found")
+            return None
+        return super().send_head()
+
+    def list_directory(self, path):  # type: ignore[override]
+        self.send_error(404, "Not Found")  # 폴더 목록은 보여주지 않는다
+        return None
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except CLIENT_GONE:  # 브라우저가 응답을 받기 전에 페이지를 닫거나 요청을 취소함: 오류가 아니다
+            self.close_connection = True
 
     def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except CLIENT_GONE:  # 위 handle과 같은 경우. 여기서 잡아야 API의 except Exception이 '예보 실패'로 오해하지 않는다
+            self.close_connection = True
 
     def _send_upstream_error(self, **extra: Any) -> None:
         """except 블록 안에서 부른다: 예외 내용(주소·키가 섞일 수 있음)은 기록에만 남기고 화면에는 UPSTREAM_ERROR."""
@@ -185,7 +274,7 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/vworld/search":
-            q = (qs.get("q", [""])[0] or "").strip()
+            q = (qs.get("q", [""])[0] or "").strip()[:SEARCH_MAX_CHARS]
             if not q:
                 self._send_json({"items": []})
                 return
@@ -319,6 +408,9 @@ def main() -> None:
     elif not key:
         print("⚠️ VWORLD_API_KEY가 없어 건물을 불러올 수 없습니다. 키 없이 보려면: python server.py --demo")
 
+    if not _is_loopback_host(args.host):
+        print("⚠️ 다른 컴퓨터에서도 접속할 수 있는 주소입니다. 같은 네트워크의 누구나 화면과 API(브이월드 키 사용량 포함)를 쓸 수 있어요."
+              f" 알림 승인은 .env의 {ADMIN_TOKEN_NAME}이 있어야 다른 컴퓨터에서 됩니다. 도메인으로 접속하려면 .env에 ALLOWED_HOSTS를 적으세요.")
     handler = partial(JochiwonRequestHandler, directory=str(ROOT_DIR))
     server = ThreadingHTTPServer((args.host, args.port), handler)
     print(f"🛡️ 재난관리구 서버 실행 중: http://{args.host}:{args.port} (브이월드 API: {vworld_state})")

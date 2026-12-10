@@ -1,8 +1,18 @@
 __pycache__/
 *.py[cod]
 .env
+.env.*
+!.env.example
 .DS_Store
 Thumbs.db
 data/fire_2020_2025/
 # 알림 승인 상태 (로컬 전용)
-data/alerts_state.json
+data/alerts_state*.json
+data/alerts_state.json.tmp
+# 공공데이터포털에서 받은 원본은 올리지 않는다: 온열질환은 성별·나이·시군구·날짜가 든 개인 단위 기록이다.
+# 집계 결과 JSON만 올린다 (docs/hazards.md 4절)
+data/*온열질환*
+data/*산불*.csv
+data/*산불*.CSV
+data/*산사태*.csv
+data/*산사태*.CSV

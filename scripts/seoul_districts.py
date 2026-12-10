@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 BOUNDARY_PATH = ROOT_DIR / "data" / "seoul_gu.geojson"
-BOUNDARY_URL = "data/seoul_gu.geojson"  # 화면이 받는 주소 (server.py가 저장소 폴더를 그대로 서빙)
+BOUNDARY_URL = "data/seoul_gu.geojson"  # 화면이 받는 주소 (server.py PUBLIC_DATA에 들어 있어 공개됨)
 
 SIDO = "서울특별시"  # 시도 단위 근거(산불·산사태 통계)를 찾을 때 쓰는 이름
 DEFAULT_GU = "강남구"  # 처음 열 때 기준 구. 화면에서 바꾸면 브라우저에 저장된다

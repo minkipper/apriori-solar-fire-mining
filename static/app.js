@@ -1,6 +1,9 @@
 (() => {
   "use strict";
 
+  // 브이월드·검색에서 온 이름·주소는 HTML로 넣기 전에 꼭 esc로 감싼다 (static/ui_common.js, index.html에서 먼저 불러옴)
+  const { esc } = window.HZUI;
+
   const DEFAULT_CENTER = [37.5665, 126.9780]; // 전국 중립 기본 위치 (서울 시청·광화문 일대)
   const MAX_CACHE_SIZE = 40;
 
@@ -522,7 +525,7 @@
   function renderHarmBoxes(propLift, propRule, casualty, annual) {
     const propBox = propRule
       ? `<div class="harm-value" style="color:${pcyLiftColor(propLift)}">평균의 ${propLift.toFixed(1)}배</div>
-         <div class="harm-note">PCY 규칙 <strong>${propRule.items.join(" + ")}</strong><br/>${propRule.total_fires.toLocaleString()}건 중 ${pct(propRule.confidence_prop)} (평균 ${pct(baseRate("property"))})</div>`
+         <div class="harm-note">PCY 규칙 <strong>${esc(propRule.items.join(" + "))}</strong><br/>${propRule.total_fires.toLocaleString()}건 중 ${pct(propRule.confidence_prop)} (평균 ${pct(baseRate("property"))})</div>`
       : `<div class="harm-value" style="color:#16a34a">평균 수준</div>
          <div class="harm-note">재산피해 쪽으로 유의한 PCY 규칙이 없음 (평균 ${pct(baseRate("property"))})</div>`;
     let casBox;
@@ -618,7 +621,7 @@
     const poiCnt = Number(p.fire_poi_count || 0);
     if (poiCnt > 0) {
       const typesHtml = (p.fire_poi_types || [])
-        .map((t) => `<span class="poi-tag">${t}</span>`)
+        .map((t) => `<span class="poi-tag">${esc(t)}</span>`)
         .join("");
       const namesStr = (p.fire_poi_names || []).join(", ");
       el.icPoiBox.innerHTML = `
@@ -627,7 +630,7 @@
           <span>발화 가중 +${poiScore}점</span>
         </div>
         <div class="poi-type-tags">${typesHtml}</div>
-        ${namesStr ? `<div class="poi-names">입점 예시: ${namesStr}</div>` : ""}
+        ${namesStr ? `<div class="poi-names">입점 예시: ${esc(namesStr)}</div>` : ""}
       `;
       el.icPoiSection.classList.remove("hidden");
     } else {
@@ -641,7 +644,7 @@
       matchedRules.slice(0, 3).forEach((rule) => {
         const card = document.createElement("div");
         card.className = "pcy-rule-card";
-        const tagsHtml = rule.items.map((item) => `<span class="pcy-tag">${item}</span>`).join("");
+        const tagsHtml = rule.items.map((item) => `<span class="pcy-tag">${esc(item)}</span>`).join("");
         card.innerHTML = `
           <div class="pcy-rule-top">
             <span class="pcy-audit-badge">${rule.audit_label}</span>
@@ -721,8 +724,8 @@
 
         const ev = evaluateBuilding(p);
         const pcyStr = (ev.maxLift > 1.0 ? ` · 향상도 ${ev.maxLift.toFixed(1)}` : "") + (ev.casualtyAnnual ? ` · 인명 연중 ${ev.casualtyAnnual.avgLift.toFixed(1)}배(최대 ${Number(ev.casualtyAnnual.best.lift).toFixed(1)})` : (ev.casualty ? ` · 인명 ${Number(ev.casualty.lift).toFixed(1)}배` : ""));
-        const poiTip = p.fire_poi_count > 0 ? `<br/>🔥 화기업소 ${p.fire_poi_count}곳 (${(p.fire_poi_types || []).slice(0, 2).join(", ")})` : "";
-        const tip = `<strong>${p.name || "건물"}</strong><br/>위험도 ${ev.dynamicScore}점 (${ev.dynamicGrade})${pcyStr}<br/>${p.usage || "-"} · ${p.floors || "-"}층 · ${p.built_year || "-"}년${poiTip}`;
+        const poiTip = p.fire_poi_count > 0 ? `<br/>🔥 화기업소 ${esc(p.fire_poi_count)}곳 (${esc((p.fire_poi_types || []).slice(0, 2).join(", "))})` : "";
+        const tip = `<strong>${esc(p.name || "건물")}</strong><br/>위험도 ${ev.dynamicScore}점 (${esc(ev.dynamicGrade)})${pcyStr}<br/>${esc(p.usage || "-")} · ${esc(p.floors || "-")}층 · ${esc(p.built_year || "-")}년${poiTip}`;
         layer.bindTooltip(tip, { sticky: true, direction: "top", className: "bldg-tooltip", offset: [0, -6] });
 
         layer.on({
@@ -759,11 +762,11 @@
       const marker = L.marker([st.lat, st.lon], {
         icon: L.divIcon({
           className: "station-pin",
-          html: `🚒 ${st.name}`,
+          html: `🚒 ${esc(st.name)}`,
           iconSize: null,
         }),
       });
-      marker.bindPopup(`<strong>${st.name}</strong><br/>${st.address || ""}`);
+      marker.bindPopup(`<strong>${esc(st.name)}</strong><br/>${esc(st.address || "")}`);
       marker.addTo(stationGroup);
     });
     if (state.showStations && !map.hasLayer(stationGroup)) stationGroup.addTo(map);
@@ -855,7 +858,7 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "sr-item";
-        btn.innerHTML = `<strong>${it.title}</strong><span>${it.address || it.category || ""}</span>`;
+        btn.innerHTML = `<strong>${esc(it.title)}</strong><span>${esc(it.address || it.category || "")}</span>`;
         btn.addEventListener("click", () => {
           el.searchResults.classList.add("hidden");
           map.flyTo([it.lat, it.lon], 17, { duration: 0.7 });
@@ -863,7 +866,7 @@
         el.searchResults.appendChild(btn);
       });
     } catch (err) {
-      el.searchResults.innerHTML = `<div class="sr-item muted">검색 오류: ${err.message}</div>`;
+      el.searchResults.innerHTML = `<div class="sr-item muted">검색 오류: ${esc(err.message)}</div>`;
     }
   }
 
@@ -928,7 +931,7 @@
         (r, i) => `
         <tr>
           <td>${i + 1}</td>
-          <td>${r.items.join(" + ")}</td>
+          <td>${esc(r.items.join(" + "))}</td>
           <td><strong>${r.max_lift.toFixed(2)}</strong> (${r.primary_target}, ${r.total_fires.toLocaleString()}건 중 ${pct(r.primary_target === "인명피해" ? r.confidence_cas : r.confidence_prop)})</td>
           <td>${r.top_cause}</td>
           <td>${r.top_spread}</td>

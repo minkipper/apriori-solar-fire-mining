@@ -15,8 +15,11 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -28,16 +31,30 @@ MIN_RANK = 2  # 단계 rank 2(주의·나쁨) 이상만 초안을 만든다
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 _lock = threading.Lock()
+log = logging.getLogger(__name__)
 
 
 def _load_state() -> dict[str, Any]:
-    if STATE_PATH.exists():
-        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    if not STATE_PATH.exists():
+        return {}
+    try:
+        state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        if isinstance(state, dict):
+            return state
+    except (ValueError, OSError):
+        pass
+    # 깨진 파일: 지우지 않고 옆에 옮겨 두고(사람이 살펴볼 수 있게) 빈 상태로 시작한다
+    broken = STATE_PATH.with_name(f"{STATE_PATH.stem}.broken-{int(time.time())}.json")
+    STATE_PATH.replace(broken)
+    log.warning("알림 승인 상태 파일이 깨져 %s로 옮기고 새로 시작합니다", broken.name)
     return {}
 
 
 def _save_state(state: dict[str, Any]) -> None:
-    STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    # 임시 파일에 다 쓴 뒤 바꿔 끼운다: 쓰는 도중 꺼져도 원래 파일이 반쯤 쓰인 채로 남지 않는다
+    tmp = STATE_PATH.with_name(STATE_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, STATE_PATH)
 
 
 def build_drafts(overview: dict[str, Any]) -> list[dict[str, Any]]:
