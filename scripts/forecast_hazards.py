@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import urllib.parse
@@ -26,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from scripts import kst
 from scripts.korea_regions import SIDO_POINTS
 from scripts.seoul_districts import GU_POINTS
 
@@ -38,6 +40,8 @@ API_URLS = {
     "air": "https://air-quality-api.open-meteo.com/v1/air-quality",
 }
 CACHE_TTL_SEC = 1800.0
+STALE_MAX_SEC = 6 * 3600.0  # 예보 서버가 안 될 때 이만큼 지난 예보까지는 '지난 예보'라고 밝히고 쓴다
+RETRY_AFTER_SEC = 60.0  # 실패한 뒤 이 시간 동안은 다시 묻지 않는다 (화면마다 15초씩 기다리지 않게)
 PAST_DAYS = 4  # 실효습도(오늘 포함 5일 습도)에 필요
 FORECAST_DAYS = 2  # 오늘, 내일
 RANK_NAMES = ("낮음", "관심", "주의", "경고")
@@ -600,8 +604,9 @@ ALL_SPECS: tuple[HazardSpec, ...] = (*HAZARDS.values(), HEAT)
 # ── 예보 받기 (재난이 몇 개든 날씨 요청은 한 번) ──────────────────────────
 
 
+log = logging.getLogger(__name__)
 _lock = threading.Lock()
-_cache: dict[str, dict[str, Any]] = {}
+_cache: dict[str, dict[str, Any]] = {}  # "api:place_set" → {"at": 받은 시각, "data": ..., "stale": bool, "retry_at": ...}
 
 
 def _variables(api: str) -> tuple[list[str], list[str]]:
@@ -633,17 +638,42 @@ def _request(api: str, points: dict[str, tuple[float, float]]) -> list[dict[str,
 
 
 def fetch_forecast(api: str, place_set: str = "sido") -> dict[str, dict[str, Any]]:
-    """지점 이름(시도 또는 구) → Open-Meteo 응답 한 개. 묶음마다 요청 한 번, 30분 캐시."""
+    """지점 이름(시도 또는 구) → Open-Meteo 응답 한 개. 묶음마다 요청 한 번, 30분 캐시.
+
+    예보 서버가 안 되면 STALE_MAX_SEC 안의 마지막 예보를 돌려준다. 화면은 forecast_info로 그 사실과 시각을 밝힌다.
+    """
     points = PLACE_SETS[place_set]
     key = f"{api}:{place_set}"
+    now = time.time()
     with _lock:
         hit = _cache.get(key)
-        if hit and time.time() - hit["at"] < CACHE_TTL_SEC:
+        if hit and (now - hit["at"] < CACHE_TTL_SEC or now < hit.get("retry_at", 0.0)):
             return hit["data"]
-    data = dict(zip(points, _request(api, points)))
+    try:
+        data = dict(zip(points, _request(api, points)))
+    except Exception:
+        with _lock:
+            hit = _cache.get(key)
+            if not hit or now - hit["at"] > STALE_MAX_SEC:
+                raise
+            hit.update(stale=True, retry_at=now + RETRY_AFTER_SEC)
+        log.warning("%s 예보를 받지 못해 %s에 받은 예보를 씁니다", key, kst.text(hit["at"]), exc_info=True)
+        return hit["data"]
     with _lock:
-        _cache[key] = {"at": time.time(), "data": data}
+        _cache[key] = {"at": time.time(), "data": data, "stale": False}
     return data
+
+
+def forecast_info(place_set: str, *apis: str) -> dict[str, Any]:
+    """화면에 붙일 예보 시각 (fetch_forecast 뒤에 부른다). 여러 api면 가장 오래된 시각.
+
+    {"fetched_at": "2026-12-10 14:05"(한국 시간), "stale": 예보 서버가 안 돼 지난 예보를 쓰는 중인지}
+    """
+    with _lock:
+        hits = [_cache[f"{api}:{place_set}"] for api in apis if f"{api}:{place_set}" in _cache]
+    if not hits:
+        return {"fetched_at": None, "stale": False}
+    return {"fetched_at": kst.text(min(h["at"] for h in hits)), "stale": any(h.get("stale") for h in hits)}
 
 
 def _day_data(raw: dict[str, Any], date: str) -> DayData:
@@ -755,6 +785,7 @@ def get_overview(key: str, date: str | None = None) -> dict[str, Any]:
         "pattern_unit": "건",
         "source": {"weather": spec.data_source, "basis": spec.basis},
         "note": spec.note,
+        "forecast": forecast_info("sido", spec.api),
     }
 
 

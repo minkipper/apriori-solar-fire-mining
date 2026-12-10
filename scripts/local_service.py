@@ -11,11 +11,11 @@ FIRE_CARD(건물 화재 지도로 가는 카드) 정도다.
 
 from __future__ import annotations
 
-import datetime as dt
 import logging
 from typing import Any
 
 from scripts import forecast_hazards as fh
+from scripts import kst
 from scripts import seoul_districts as sd
 
 PLACE_SET = "seoul_gu"  # forecast_hazards.PLACE_SETS의 키
@@ -113,12 +113,13 @@ def get_places() -> dict[str, Any]:
 def get_home(gu: str | None) -> dict[str, Any]:
     """이 구의 오늘 재난 카드. 순서: 단계가 높은 것 → LOCAL_ORDER. 철이 아니거나 낮음이면 ok 목록."""
     gu = sd.normalize_gu(gu)
-    entries, errors = [], []
+    entries, errors, apis = [], [], set()
     last_exc: Exception | None = None
     for spec in local_specs():
         try:
             raw = _raw(spec)
             entries.append(_hazard_entry(spec, raw, _days(raw), gu))
+            apis.add(spec.api)
         except Exception as exc:  # 대기질 서버만 안 될 때 등: 나머지 재난은 보여준다 (자세한 내용은 기록에만)
             log.warning("%s 예보 실패: %r", spec.key, exc)
             errors.append({"key": spec.key, "name": spec.name})
@@ -134,7 +135,8 @@ def get_home(gu: str | None) -> dict[str, Any]:
         "gu": gu,
         "sido": sd.SIDO,
         "date": date,
-        "generated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "generated_at": kst.text(),
+        "forecast": fh.forecast_info(PLACE_SET, *sorted(apis)),
         "top": watch[0]["key"] if watch else None,
         "watch": watch,
         "calm": calm,
@@ -178,4 +180,5 @@ def get_map(key: str, gu: str | None) -> dict[str, Any]:
         "source": {"weather": spec.data_source, "basis": spec.basis},
         "note": spec.note,
         "footer": spec.footer,
+        "forecast": fh.forecast_info(PLACE_SET, spec.api),
     }

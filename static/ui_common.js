@@ -11,5 +11,10 @@ window.HZUI = (() => {
   const badge = (level, rank) => `<span class="hz-badge" style="background:${color(rank)}">${esc(level)}</span>`;
   // Open-Meteo 데이터(CC BY 4.0)를 보이는 곳마다 붙이는 출처 링크 (https://open-meteo.com/en/licence)
   const ATTRIBUTION = `<a href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo.com</a> (CC BY 4.0, 대기질은 Copernicus CAMS)`;
-  return { RANK_COLORS, esc, color, tint, badge, ATTRIBUTION };
+  // 서버 응답의 forecast {fetched_at, stale} (scripts/forecast_hazards.py forecast_info).
+  // stale이면 예보 서버에 닿지 않아 지난 예보를 쓰는 중이라고 눈에 띄게 알린다
+  const staleHtml = (fc) =>
+    fc && fc.stale ? `<p class="hz-warn">예보 서버에 닿지 않아 ${esc(fc.fetched_at)}에 받은 지난 예보를 보여줘요.</p>` : "";
+  const fetchedText = (fc) => (fc && fc.fetched_at ? `${fc.fetched_at.slice(11)}에 받은 예보` : "");
+  return { RANK_COLORS, esc, color, tint, badge, ATTRIBUTION, staleHtml, fetchedText };
 })();

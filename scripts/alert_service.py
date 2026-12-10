@@ -17,11 +17,10 @@ from __future__ import annotations
 import json
 import re
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
-from scripts import hazard_registry
+from scripts import hazard_registry, kst
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATE_PATH = ROOT_DIR / "data" / "alerts_state.json"
@@ -79,7 +78,7 @@ def decide(alert_id: str, status: str, text: str | None = None) -> dict[str, Any
     with _lock:
         state = _load_state()
         entry = state.get(alert_id, {})
-        entry.update(status=status, decided_at=time.strftime("%Y-%m-%d %H:%M"))
+        entry.update(status=status, decided_at=kst.text())  # 한국 시간
         if text:
             entry["text"] = text[:2000]
         state[alert_id] = entry

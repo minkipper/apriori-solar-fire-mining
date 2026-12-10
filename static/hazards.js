@@ -5,7 +5,7 @@
   "use strict";
 
   // 단계 색·글자 처리는 static/ui_common.js (구 기준 화면과 같이 쓴다)
-  const { esc, color, badge, ATTRIBUTION } = window.HZUI;
+  const { esc, color, badge, ATTRIBUTION, staleHtml, fetchedText } = window.HZUI;
   // 한반도 남쪽(제주 포함) 범위. 목록 패널에 가리지 않는 곳에 맞춘다 (fitKorea)
   const KOREA_BOUNDS = [
     [33.1, 125.0],
@@ -82,7 +82,7 @@
       if (r.worst.rank >= 1) counts[r.worst.rank] = (counts[r.worst.rank] || 0) + 1;
     });
     const levelName = (rank) => (data.levels.find((l) => l.rank === rank) || {}).level;
-    const when = data.mode === "past" ? `${esc(data.days[0])} (과거 기록)` : "오늘·내일 예보";
+    const when = data.mode === "past" ? `${esc(data.days[0])} (과거 기록)` : `오늘·내일 예보 <span class="muted">${esc(fetchedText(data.forecast))}</span>`;
     const summary =
       [3, 2, 1]
         .filter((k) => counts[k])
@@ -106,7 +106,7 @@
       .join(". ");
 
     body.innerHTML = `
-      <p class="hz-summary"><strong>${when}</strong> 기준: ${summary}</p>
+      ${staleHtml(data.forecast)}<p class="hz-summary"><strong>${when}</strong> 기준: ${summary}</p>
       <div class="hz-legend">${legend}</div>
       ${noTemp}
       <div id="hz-alerts" class="hz-alerts"></div>

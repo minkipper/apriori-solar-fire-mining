@@ -13,7 +13,7 @@
 
   const map = window.__riskMap;
   if (!map) return;
-  const { esc, color, tint, badge, ATTRIBUTION } = window.HZUI;
+  const { esc, color, tint, badge, ATTRIBUTION, staleHtml, fetchedText } = window.HZUI;
 
   const STORE_KEY = "jaenan.gu"; // 고른 구를 브라우저에 기억
   const SEOUL_BOX = { minLat: 37.41, maxLat: 37.72, minLon: 126.76, maxLon: 127.19 }; // '내 위치로'가 서울인지 볼 때
@@ -237,7 +237,11 @@
       if (seq !== state.seq) return;
       state.home = data;
       const top = data.watch[0];
-      els.when.textContent = `${data.date || ""} 예보 · ${data.generated_at} 기준`;
+      const stale = Boolean(data.forecast && data.forecast.stale);
+      els.when.textContent = [`${data.date || ""} 예보`, fetchedText(data.forecast), stale ? "예보 서버에 닿지 않아 지난 예보예요" : ""]
+        .filter(Boolean)
+        .join(" · ");
+      els.when.classList.toggle("stale", stale);
       els.hero.className = "home-hero" + (top ? ` rank-${top.today.rank}` : " calm");
       els.hero.innerHTML = heroHtml(data);
       els.cards.innerHTML = data.watch.map(cardHtml).join("") + fireCardHtml(data.fire);
@@ -300,11 +304,11 @@
     return `
       <h2 class="gp-title">${data.icon} ${esc(data.gu)} ${esc(data.name)} ${badge(today.level, today.rank)}</h2>
       <div class="gp-now">${esc(today.display)}</div>
-      ${season}${chart}
+      ${staleHtml(data.forecast)}${season}${chart}
       <dl class="gp-rows">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
       ${tips}${ctx}
       <div class="hz-legend">${legend}</div>
-      <p class="hz-note">기준: ${esc(data.source.basis)}. 예보: ${esc(data.source.weather)}. ${esc(data.note)} ${esc(data.footer || "")} ${ATTRIBUTION}</p>`;
+      <p class="hz-note">기준: ${esc(data.source.basis)}. 예보: ${esc([data.source.weather, fetchedText(data.forecast)].filter(Boolean).join(", "))}. ${esc(data.note)} ${esc(data.footer || "")} ${ATTRIBUTION}</p>`;
   }
 
   function drawMap(data) {

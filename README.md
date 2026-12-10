@@ -41,7 +41,7 @@ GitHub에 푸시하면 `.github/workflows/tests.yml`이 코드 검사·단위 �
 
 ```
 server.py                    정적 파일 + API (/api/local/*, /api/hazard/overview, /api/alerts ...)
-scripts/forecast_hazards.py  재난 판단의 한 곳: HazardSpec(기준값·출처·행동 요령) + 예보 받기(30분 캐시)
+scripts/forecast_hazards.py  재난 판단의 한 곳: HazardSpec(기준값·출처·행동 요령) + 예보 받기(30분 캐시, 실패하면 6시간 안의 지난 예보를 밝히고 씀)
 scripts/local_service.py     구 기준 홈·지도 응답        scripts/seoul_districts.py  서울 25개 구 지점·경계
 scripts/heat_service.py      폭염 전국 탭 (환자 근거·과거 날짜)   scripts/alert_service.py   알림 초안·승인
 scripts/mine_*_rules.py      과거 피해 → 장바구니 → PCY(k=2) + 본페로니, 구간별 배수(95% 구간)

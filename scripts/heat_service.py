@@ -167,6 +167,7 @@ def get_overview(date: str | None = None) -> dict[str, Any]:
             "basis": fh.HEAT.basis,
         },
         "note": "시도 대표 지점 1곳 기준. " + fh.HEAT.note + " 배수는 그 체감온도 구간에서 시도 하루 환자 수가 평균의 몇 배였는지다.",
+        "forecast": fh.forecast_info("sido", "weather") if mode == "forecast" else None,
     }
 
 

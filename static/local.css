@@ -29,6 +29,7 @@ body.view-gu #info-card, body.view-gu #hz-panel { display: none !important; }
 .gu-select { display: flex; align-items: center; gap: 6px; border: 1px solid #cbd5e1; border-radius: 10px; padding: 4px 10px; font-weight: 800; font-size: 16px; }
 .gu-select select { border: 0; font: inherit; background: transparent; cursor: pointer; }
 .home-when { font-size: 13px; color: #64748b; }
+.home-when.stale { color: #c2410c; font-weight: 600; }
 .home-spacer { flex: 1; }
 .home-top .link-btn { font-size: 13px; color: #2563eb; font-weight: 700; background: none; border: 0; cursor: pointer; padding: 4px 6px; }
 

@@ -28,7 +28,7 @@
 
 ```
 scripts/korea_regions.py      시도 17곳 대표 지점, 줄임말(경북) → 정식 이름(경상북도)
-scripts/forecast_hazards.py   예보 재난 5개의 설정(HazardSpec)과 판단 함수, Open-Meteo 요청(한 번에, 30분 캐시)
+scripts/forecast_hazards.py   예보 재난 5개의 설정(HazardSpec)과 판단 함수, Open-Meteo 요청(한 번에, 30분 캐시, 실패하면 6시간 안의 지난 예보를 `forecast.stale`로 밝히고 씀)
 scripts/heat_service.py       폭염 (과거 날짜 보기, 환자 패턴이 있어서 따로)
 scripts/hazard_registry.py    재난 목록과 진입점. 서버와 알림은 이 파일만 부른다
 scripts/alert_service.py      알림 초안·승인 흐름 (재난 종류를 모름)
