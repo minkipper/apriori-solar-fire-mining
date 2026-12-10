@@ -13,14 +13,13 @@ import json
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts import forecast_hazards as fh, local_service, seoul_districts as sd  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-DAYS = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"]
-HOURS = [f"{d}T{h:02d}:00" for d in DAYS for h in range(24)]
+from fakes import patch_forecast  # noqa: E402
+from scripts import local_service, seoul_districts as sd  # noqa: E402
 
 
 def _inside(lon: float, lat: float, ring: list[list[float]]) -> bool:
@@ -30,37 +29,6 @@ def _inside(lon: float, lat: float, ring: list[list[float]]) -> bool:
             inside = not inside
     return inside
 
-
-def fake_request(api: str, points: dict) -> list[dict]:
-    """강남구만 춥고(-13°) 미세먼지 나쁨, 나머지는 조용한 가짜 예보. 강남구 미세먼지는 13시가 가장 높다."""
-    out = []
-    for name in points:
-        cold = name == "강남구"
-        if api == "air":
-            pm = [50.0 if cold else 10.0] * 48
-            if cold:
-                pm[13] = 70.0  # 오늘(이틀 중 첫날) 13시
-            out.append({"hourly": {"time": HOURS[-48:], "pm2_5": pm, "pm10": [20.0] * 48}})
-            continue
-        tmin = -13.0 if cold else -2.0
-        out.append({
-            "daily": {
-                "time": DAYS,
-                "temperature_2m_min": [tmin] * 6,
-                "temperature_2m_max": [3.0] * 6,
-                "snowfall_sum": [0.0] * 6,
-                "relative_humidity_2m_mean": [70.0] * 6,
-                "wind_speed_10m_max": [3.0] * 6,
-                "wind_gusts_10m_max": [6.0] * 6,
-            },
-            "hourly": {
-                "time": HOURS,
-                "precipitation": [0.0] * 144,
-                "temperature_2m": [tmin] * 144,
-                "wind_gusts_10m": [6.0] * 144,
-            },
-        })
-    return out
 
 
 class DistrictTest(unittest.TestCase):
@@ -83,11 +51,7 @@ class DistrictTest(unittest.TestCase):
 
 class LocalServiceTest(unittest.TestCase):
     def setUp(self):
-        fh._cache.clear()
-        patcher = mock.patch.object(fh, "_request", side_effect=fake_request)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.addCleanup(fh._cache.clear)
+        patch_forecast(self)  # 가짜 예보 (tests/fakes.py)
 
     def test_home_orders_worst_first(self):
         home = local_service.get_home("강남구")

@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mine_pcy_rules as miner  # noqa: E402
-from decision_tree import fit_tree, leaf_paths, predict, tree_size  # noqa: E402
+from decision_tree import fit_tree, predict, tree_size  # noqa: E402
 from validate_rules import TEST_YEARS, TRAIN_YEARS, roc_auc, top_share_hit_rate  # noqa: E402
 
 OUT_PATH = miner.DATA_DIR / "tree_experiment.json"
