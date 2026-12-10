@@ -5,7 +5,7 @@
   "use strict";
 
   // 단계 색·글자 처리는 static/ui_common.js (구 기준 화면과 같이 쓴다)
-  const { esc, color, badge } = window.HZUI;
+  const { esc, color, badge, ATTRIBUTION } = window.HZUI;
   // 한반도 남쪽(제주 포함) 범위. 목록 패널에 가리지 않는 곳에 맞춘다 (fitKorea)
   const KOREA_BOUNDS = [
     [33.1, 125.0],
@@ -111,7 +111,7 @@
       ${noTemp}
       <div id="hz-alerts" class="hz-alerts"></div>
       ${data.regions.map((r) => regionHtml(r, data)).join("")}
-      <p class="hz-note">${esc(data.note)} ${srcText}.</p>`;
+      <p class="hz-note">${esc(data.note)} ${srcText}. ${ATTRIBUTION}</p>`;
   }
 
   // 알림 초안: '주의' 이상 시도마다 초안 → 담당자가 승인/보류 (scripts/alert_service.py)

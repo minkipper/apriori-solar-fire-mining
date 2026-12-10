@@ -1,0 +1,3 @@
+# 개발용: 코드 검사와 화면 자동 시험 (GitHub Actions .github/workflows/tests.yml 이 같은 것을 쓴다)
+pyflakes==4.1.0
+playwright==1.65.3

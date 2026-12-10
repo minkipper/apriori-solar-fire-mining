@@ -2,7 +2,76 @@
 > **Composite Fire Risk Pattern Mining Combining A-Priori/PCY Algorithms and Upstage Solar Agents**  
 > **과목 (Course):** 2026-2 빅데이터개론 (Introduction to Big Data · Mining of Massive Datasets)
 >
-> **현재 구현:** 화재 위험도 지도(PCY k=2 + 브이월드) 실행 방법과 기능은 [docs/map-system.md](docs/map-system.md), 전국 재난 시스템 설계는 루트의 `전국 재난 위험 예측·알림 시스템 구상과 설계.md`를 보세요.
+> 아래 **「재난관리구」**가 지금 돌아가는 시스템이고, 그 아래는 처음 세운 화재 패턴 마이닝 기획서다.
+> 전국 재난 시스템 설계는 루트의 `전국 재난 위험 예측·알림 시스템 구상과 설계.md`.
+
+---
+
+## 🛡️ 재난관리구: 지금 돌아가는 시스템
+
+서울의 구 하나(처음엔 강남구)를 기준으로 오늘 조심할 재난을 보여주고, 카드를 누르면 그 재난의 서울 25개 구 지도로 들어가는 웹 서비스.
+판단은 기상청 특보·환경부 등급 기준을 따르고, 과거 피해 데이터에서 PCY(k=2)로 찾은 패턴과 '평소의 몇 배' 근거(95% 구간)를 붙인다.
+
+### 실행
+
+```
+# Python 3.10 이상, 표준 라이브러리만 쓴다 (설치할 패키지 없음, requirements.txt 참고)
+python server.py --demo                  # 브이월드 키 없이 → http://127.0.0.1:8000
+python server.py                         # .env 에 VWORLD_API_KEY 가 있으면 전국 건물 화재 지도까지
+python -m unittest discover -s tests     # 단위·서버 API 시험 (인터넷 필요 없음, 가짜 예보)
+```
+
+화면 시험(Playwright)은 `pip install -r requirements-dev.txt`, `python -m playwright install chromium` 뒤
+`RUN_UI_TESTS=1 python -m unittest tests.test_ui` (PowerShell은 `$env:RUN_UI_TESTS=1`).
+GitHub에 푸시하면 `.github/workflows/tests.yml`이 코드 검사·단위 시험(Python 3.10, 3.12)·화면 시험을 자동으로 돌린다.
+
+### 화면
+
+| 주소 | 화면 |
+| --- | --- |
+| `/#home` | 구 기준 홈: 가장 주의할 재난, 재난 카드, 시간표, 예방 안내 ([docs/local-home.md](docs/local-home.md)) |
+| `/#map/<재난>` | 서울 25개 구 지도 + 고른 구 설명 (시간별 그래프, 서울 순위, 주변 구, 행동 요령, 근거) |
+| `/#nation` | 전국 시도 재난 탭 + 알림 초안 승인 ([docs/hazards.md](docs/hazards.md)) |
+| `/#fire` | 건물 단위 화재 위험 지도 (PCY + 브이월드, [docs/map-system.md](docs/map-system.md)) |
+
+재난: 폭염 · 한파·대설 · 미세먼지 · 호우(산사태 근거) · 강풍 · 건조·산불 · 화재(건물)
+
+### 구조
+
+```
+server.py                    정적 파일 + API (/api/local/*, /api/hazard/overview, /api/alerts ...)
+scripts/forecast_hazards.py  재난 판단의 한 곳: HazardSpec(기준값·출처·행동 요령) + 예보 받기(30분 캐시)
+scripts/local_service.py     구 기준 홈·지도 응답        scripts/seoul_districts.py  서울 25개 구 지점·경계
+scripts/heat_service.py      폭염 전국 탭 (환자 근거·과거 날짜)   scripts/alert_service.py   알림 초안·승인
+scripts/mine_*_rules.py      과거 피해 → 장바구니 → PCY(k=2) + 본페로니, 구간별 배수(95% 구간)
+scripts/backtest_levels.py   판단 함수를 과거 날씨에 돌려 단계별 실제 피해 검증 → docs/backtest.md
+static/local.js · hazards.js · app.js   구 홈·지도 / 전국 탭 / 건물 화재 지도
+tests/                       판단 경계값, 구 홈, 검증 집계 시험
+```
+
+재난을 하나 더하려면 `forecast_hazards.HAZARDS`에 `HazardSpec` 하나를 넣는다. 서버·전국 탭·구 홈·알림이 따라온다 (docs/hazards.md 3절).
+
+### 검증
+
+- 단계 판단: 특보 경계값·2일 지속·급강하 조건을 시험으로 고정 (`tests/test_hazards.py`).
+- 근거 배수: 시도-날 단위 95% 구간, 1배를 포함하면 화면에 쓰지 않음 (`basket_rules.band_rates`).
+- 백테스트: 폭염 단계별 하루 환자 수 0.21 → 1.63 → 2.62 → 3.89배. 산불은 '주의' 이상 날에 4.3%만, '관심' 날에 45%가 났다 ([docs/backtest.md](docs/backtest.md)).
+
+### 데이터와 출처
+
+| 데이터 | 쓰는 곳 | 출처·조건 |
+| --- | --- | --- |
+| 날씨 예보·과거 날씨, 대기질 예보 | 모든 예보 재난 | [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, 화면에 출처 링크 표시). 과거 날씨는 ERA5, 대기질은 CAMS (Copernicus) |
+| 온열질환 감시 데이터 | 폭염 근거 | 질병관리청, 공공데이터포털 파일데이터 |
+| 산불통계데이터 | 건조·산불 근거 | 산림청, 공공데이터포털 파일데이터 |
+| 최근 5년 산사태 발생 이력 | 호우 근거 | 산림청, 공공데이터포털 파일데이터 |
+| 화재 발생 현황 | 건물 화재 규칙 | 소방청, 공공데이터포털 |
+| 건물·장소 검색·배경지도 | 건물 화재 지도 | 브이월드(국토교통부), API 키 필요 |
+| 서울 구 경계 | 구 지도 | 통계청 2013 센서스용 행정구역경계, [southkorea/seoul-maps](https://github.com/southkorea/seoul-maps) (Apache-2.0) |
+
+온열질환·산불·산사태 원본 CSV는 저장소에 올리지 않는다 (팀 데이터 규칙 미정). 받는 곳과 넣을 위치는 docs/hazards.md 4절이고,
+집계 결과 JSON(`data/*_rules.json`, `data/backtest_report.json` 등)만 올린다. 소방청 화재 데이터는 처음부터 저장소에 있다.
+화면의 단계와 문구는 공식 재난문자가 아닌 예방 안내다.
 
 ---
 

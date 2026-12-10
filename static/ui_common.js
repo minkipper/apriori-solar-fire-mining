@@ -9,5 +9,7 @@ window.HZUI = (() => {
   const color = (rank) => RANK_COLORS[rank] || RANK_COLORS[-1];
   const tint = (rank) => RANK_TINTS[rank] || RANK_TINTS[-1];
   const badge = (level, rank) => `<span class="hz-badge" style="background:${color(rank)}">${esc(level)}</span>`;
-  return { RANK_COLORS, esc, color, tint, badge };
+  // Open-Meteo 데이터(CC BY 4.0)를 보이는 곳마다 붙이는 출처 링크 (https://open-meteo.com/en/licence)
+  const ATTRIBUTION = `<a href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo.com</a> (CC BY 4.0, 대기질은 Copernicus CAMS)`;
+  return { RANK_COLORS, esc, color, tint, badge, ATTRIBUTION };
 })();

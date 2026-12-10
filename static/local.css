@@ -127,3 +127,4 @@ body.view-gu .leaflet-top.leaflet-left { left: 384px; top: 50px; }
 }
 /* 설명 패널 안 범례 간격 */
 .gu-body .hz-legend { margin-top: 10px; }
+.home-foot a { color: #2563eb; text-decoration: underline; }

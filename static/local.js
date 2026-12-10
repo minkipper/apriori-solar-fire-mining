@@ -13,7 +13,7 @@
 
   const map = window.__riskMap;
   if (!map) return;
-  const { esc, color, tint, badge } = window.HZUI;
+  const { esc, color, tint, badge, ATTRIBUTION } = window.HZUI;
 
   const STORE_KEY = "jaenan.gu"; // 고른 구를 브라우저에 기억
   const SEOUL_BOX = { minLat: 37.41, maxLat: 37.72, minLon: 126.76, maxLon: 127.19 }; // '내 위치로'가 서울인지 볼 때
@@ -245,7 +245,7 @@
       els.timeline.innerHTML = timelineHtml(data.watch);
       els.tips.innerHTML = tipsHtml(data.watch);
       const errs = (data.errors || []).map((e) => `${e.name} 예보를 못 받았어요`).join(" · ");
-      els.foot.textContent = [errs, data.footer].filter(Boolean).join(" ");
+      els.foot.innerHTML = [errs, data.footer].filter(Boolean).map(esc).join(" ") + ` ${ATTRIBUTION}`;
       // 작은 지도: 가장 주의할 재난 (없으면 첫 재난)
       const key = top ? top.key : (data.calm[0] || {}).key;
       els.miniLink.href = key ? `#map/${key}` : "#home";
@@ -304,7 +304,7 @@
       <dl class="gp-rows">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
       ${tips}${ctx}
       <div class="hz-legend">${legend}</div>
-      <p class="hz-note">기준: ${esc(data.source.basis)}. 예보: ${esc(data.source.weather)}. ${esc(data.note)} ${esc(data.footer || "")}</p>`;
+      <p class="hz-note">기준: ${esc(data.source.basis)}. 예보: ${esc(data.source.weather)}. ${esc(data.note)} ${esc(data.footer || "")} ${ATTRIBUTION}</p>`;
   }
 
   function drawMap(data) {
