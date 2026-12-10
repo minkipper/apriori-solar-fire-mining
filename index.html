@@ -3,12 +3,54 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>재난 위험 지도 (화재 · 폭염)</title>
+  <title>재난관리구</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <link rel="stylesheet" href="static/style.css" />
+  <link rel="stylesheet" href="static/local.css" />
 </head>
-<body>
+<body class="view-home">
   <div id="map"></div>
+
+  <!-- ① 첫 화면: 서울 구 하나 기준 재난 홈 (static/local.js가 채운다) -->
+  <section id="home" class="home" aria-label="우리 구 재난 홈">
+    <header class="home-top">
+      <a class="brand" href="#home">🛡️ 재난<span>관리구</span></a>
+      <label class="gu-select">📍 서울 <select id="gu-select" aria-label="기준 구"></select></label>
+      <button id="btn-locate" class="link-btn" type="button">내 위치로</button>
+      <span id="home-when" class="home-when"></span>
+      <span class="home-spacer"></span>
+      <a class="link-btn" href="#nation">전국·건물 지도</a>
+    </header>
+    <div class="home-main">
+      <div class="home-col">
+        <div id="home-hero" class="home-hero" aria-live="polite"><p class="muted">불러오는 중...</p></div>
+        <div class="home-sec">지금 살펴볼 재난 <span>카드를 누르면 그 재난의 지도로 들어가요</span></div>
+        <div id="home-cards" class="home-cards"></div>
+        <div class="home-sec">괜찮아요</div>
+        <div id="home-calm" class="home-chips"></div>
+      </div>
+      <aside class="home-side">
+        <a class="home-box home-mini" id="home-mini-link" href="#map">
+          <h4 id="home-mini-title">한눈에</h4>
+          <svg id="home-mini" viewBox="0 0 400 300" role="img" aria-label="서울 구별 단계"></svg>
+        </a>
+        <div class="home-box"><h4>오늘 시간표 <span>언제 조심할지</span></h4><div id="home-timeline"></div></div>
+        <div class="home-box"><h4>예방 안내</h4><div id="home-tips"></div></div>
+      </aside>
+    </div>
+    <p id="home-foot" class="home-foot"></p>
+  </section>
+
+  <!-- ② 재난 지도: 왼쪽(좁은 화면은 아래) 설명 + 서울 25개 구 지도 (static/local.js) -->
+  <aside id="gu-panel" class="gu-panel" aria-label="구 재난 설명">
+    <a id="gu-back" class="gu-back" href="#home">← 홈</a>
+    <div id="gu-tabs" class="gu-tabs" role="tablist"></div>
+    <div id="gu-body" class="gu-body" aria-live="polite"></div>
+  </aside>
+  <div id="gu-days" class="gu-days control-pill" role="group" aria-label="날짜">
+    <button class="pill-btn active" data-day="0" type="button">오늘</button>
+    <button class="pill-btn" data-day="1" type="button">내일</button>
+  </div>
 
   <!-- 좌상단 플로팅 검색 · 상태 · 환경 설정 카드 -->
   <div class="floating-search" id="search-box">
@@ -85,6 +127,7 @@
 
   <!-- 우상단 미니 컨트롤 -->
   <div class="floating-controls">
+    <a class="icon-pill home-pill" href="#home">🛡️ 재난관리구 홈</a>
     <div class="control-pill hazard-pill" role="group" aria-label="재난 종류">
       <button class="pill-btn active" data-hazard="fire" type="button">🔥 화재</button>
       <!-- 나머지 재난 버튼(폭염, 한파·대설, 미세먼지 ...)은 static/hazards.js가 /api/hazards 목록으로 만든다 -->
@@ -189,7 +232,9 @@
     <div id="hz-body" class="hz-body" aria-live="polite"></div>
   </aside>
 
+  <script src="static/ui_common.js"></script>
   <script src="static/app.js"></script>
   <script src="static/hazards.js"></script>
+  <script src="static/local.js"></script>
 </body>
 </html>

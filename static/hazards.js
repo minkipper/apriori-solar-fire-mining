@@ -4,8 +4,8 @@
 (() => {
   "use strict";
 
-  // 단계 색은 이름이 아니라 순위(rank)로 정한다: 재난마다 이름(주의, 나쁨 ...)이 달라도 색은 같다.
-  const RANK_COLORS = { "-1": "#94a3b8", 0: "#22c55e", 1: "#eab308", 2: "#f97316", 3: "#dc2626" };
+  // 단계 색·글자 처리는 static/ui_common.js (구 기준 화면과 같이 쓴다)
+  const { esc, color, badge } = window.HZUI;
   // 한반도 남쪽(제주 포함) 범위. 목록 패널에 가리지 않는 곳에 맞춘다 (fitKorea)
   const KOREA_BOUNDS = [
     [33.1, 125.0],
@@ -31,12 +31,9 @@
   let fireMinZoom = null;
   let loadSeq = 0; // 탭·버튼을 빨리 바꿔 누르면 늦게 온 이전 응답이 화면을 덮지 않게
 
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   // "나이:80+" → "나이 80+", "장소:논밭" → "논밭", "원인:입산자 실화" → "입산자 실화"
   const shortItem = (it) => esc(/^(장소|시도|실내외|원인):/.test(it) ? it.replace(/^[^:]+:/, "") : it.replace(":", " "));
   const dayLabel = (d, i) => (mode === "past" ? d : i === 0 ? "오늘" : "내일");
-  const color = (rank) => RANK_COLORS[rank] || RANK_COLORS[-1];
-  const badge = (level, rank) => `<span class="hz-badge" style="background:${color(rank)}">${esc(level)}</span>`;
   const query = () => `hazard=${encodeURIComponent(current)}${mode === "past" ? "&date=hottest" : ""}`;
 
   function regionHtml(r, data) {
@@ -246,6 +243,14 @@
     if (key === "fire") backToFire();
     else show(key);
   }
+
+  // 구 기준 홈(local.js)으로 갈 때 전국 탭을 닫고 화재 지도로 되돌린다
+  window.__hazardTabs = {
+    reset() {
+      const fireBtn = pill.querySelector('[data-hazard="fire"]');
+      if (current && fireBtn) onTab(fireBtn);
+    },
+  };
 
   modeBtns.forEach((btn) => {
     btn.addEventListener("click", () => {

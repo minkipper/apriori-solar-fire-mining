@@ -60,6 +60,10 @@ tests/test_hazards.py          특보 경계값 시험 (인터넷 없이)
    경계값은 `_rank_by(값, (관심, 주의, 경고))`.
 3. 알림 문구용 `describe_xxx`(값 설명 한 줄), `actions_xxx`(행동 요령)를 쓴다.
 4. `HAZARDS`에 `HazardSpec(...)`을 하나 추가한다. 기준값 출처(`basis`)와 한계(`note`)를 꼭 적는다.
+   구 기준 홈(재난관리구, `docs/local-home.md`)에도 카드·지도 탭이 저절로 생긴다. 거기서 쓰는 칸:
+   - `hourly_view=HourlyView(변수, 이름, 단위, (관심, 주의, 경고))`: 시간별 그래프·시간표 (없으면 그래프 없이 카드만)
+   - `primary="values 키"`, `primary_lower_is_worse`: '서울 25개 구 중 몇 번째로 심한지'에 쓸 값
+   - `months=(5, 6, ...)`: 철이 있는 재난이면 그 달에만 카드로 올리고 나머지 달은 '괜찮아요'에 '철 아님'으로 둔다
 5. `tests/test_hazards.py`에 경계값 시험을 하나 넣고 `python -m unittest tests/test_hazards.py`.
 
 과거 데이터 근거를 붙이려면 `context=함수`를 넣는다 (건조·산불의 `wildfire_context` 참고): `(시도, 가장 나쁜 날) → {evidence, facts, patterns}`.

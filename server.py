@@ -1,4 +1,6 @@
-"""조치원읍 및 전국 브이월드(V-World) 연동 건물 화재 위험도 평가 지도 웹 서버.
+"""재난관리구 웹 서버: 구 기준 재난 홈 + 재난별 지도 + 브이월드(V-World) 연동 건물 화재 위험도 지도.
+
+- 첫 화면은 서울 구 하나를 기준으로 한 재난 홈 (/api/local/*, static/local.js)
 
 - 정적 HTML/CSS/JS 및 GeoJSON 파일을 UTF-8과 CORS 헤더로 서빙
 - 서버 측 .env의 VWORLD_API_KEY를 안전하게 프록시하여 전국 건물(GIS건물통합정보), 장소/주소 검색, 공식 배경지도 타일 제공
@@ -22,7 +24,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from scripts import alert_service, demo_data, hazard_registry, vworld_service  # noqa: E402
+from scripts import alert_service, demo_data, hazard_registry, local_service, vworld_service  # noqa: E402
 
 ALLOWED_WMTS_LAYERS = {
     "Base": "png",
@@ -87,6 +89,22 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 weather = vworld_service.fetch_live_weather(lat, lon)
                 self._send_json(weather)
             except Exception as exc:
+                self._send_json({"error": str(exc)}, status=502)
+            return
+
+        if path in ("/api/local/places", "/api/local/home", "/api/local/map"):
+            # 구 기준 홈(재난관리구): 서울 구 목록 · 이 구의 재난 카드 · 재난별 25개 구 지도 (scripts/local_service.py)
+            gu = (qs.get("gu", [""])[0] or "").strip() or None
+            try:
+                if path == "/api/local/places":
+                    self._send_json(local_service.get_places())
+                elif path == "/api/local/home":
+                    self._send_json(local_service.get_home(gu))
+                else:
+                    self._send_json(local_service.get_map((qs.get("hazard", [""])[0] or "").strip(), gu))
+            except ValueError as exc:  # 모르는 구·재난 이름
+                self._send_json({"error": str(exc)}, status=400)
+            except Exception as exc:  # 예보 서버 연결 실패 등
                 self._send_json({"error": str(exc)}, status=502)
             return
 
@@ -249,7 +267,7 @@ def main() -> None:
 
     handler = partial(JochiwonRequestHandler, directory=str(ROOT_DIR))
     server = ThreadingHTTPServer((args.host, args.port), handler)
-    print(f"🔥 화재 위험도 지도 서버 실행 중: http://{args.host}:{args.port} (브이월드 API: {vworld_state})")
+    print(f"🛡️ 재난관리구 서버 실행 중: http://{args.host}:{args.port} (브이월드 API: {vworld_state})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

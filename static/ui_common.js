@@ -1,0 +1,13 @@
+// 재난 화면들(hazards.js 전국 탭, local.js 구 기준 홈·지도)이 함께 쓰는 작은 도구.
+// 단계 색은 이름이 아니라 순위(rank)로 정한다: 재난마다 이름(주의, 나쁨 ...)이 달라도 색은 같다.
+window.HZUI = (() => {
+  "use strict";
+  const RANK_COLORS = { "-1": "#94a3b8", 0: "#22c55e", 1: "#eab308", 2: "#f97316", 3: "#dc2626" };
+  // 시간표·작은 막대처럼 면이 넓은 곳에 쓰는 옅은 색
+  const RANK_TINTS = { "-1": "#f1f5f9", 0: "#dcfce7", 1: "#fde68a", 2: "#fdba74", 3: "#fca5a5" };
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const color = (rank) => RANK_COLORS[rank] || RANK_COLORS[-1];
+  const tint = (rank) => RANK_TINTS[rank] || RANK_TINTS[-1];
+  const badge = (level, rank) => `<span class="hz-badge" style="background:${color(rank)}">${esc(level)}</span>`;
+  return { RANK_COLORS, esc, color, tint, badge };
+})();

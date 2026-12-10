@@ -1,0 +1,129 @@
+/* 재난관리구: 구 기준 홈(①)과 재난 지도(②). 화면 전환은 body 클래스로 한다 (static/local.js)
+   view-home: 홈이 지도 위를 덮는다 · view-gu: 구 지도 + 설명 패널 · view-fire: 기존 건물·전국 지도 */
+
+#home, #gu-panel, #gu-days { display: none; }
+body.view-home #home { display: block; }
+body.view-gu #gu-panel { display: flex; }
+body.view-gu #gu-days { display: flex; }
+body.view-home .floating-search, body.view-home .floating-controls, body.view-home #zoom-hint,
+body.view-home #info-card, body.view-home #hz-panel,
+body.view-gu .floating-search, body.view-gu .floating-controls, body.view-gu #zoom-hint,
+body.view-gu #info-card, body.view-gu #hz-panel { display: none !important; }
+
+.home-pill { text-decoration: none; color: inherit; font-weight: 700; }
+
+/* ── ① 홈 ─────────────────────────────────── */
+.home {
+  position: fixed; inset: 0; z-index: 3000; overflow-y: auto;
+  background: #f8fafc; color: #0f172a;
+  font-family: "Pretendard", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+}
+.home a { color: inherit; text-decoration: none; }
+.home .muted { color: #64748b; font-size: 13px; }
+.home-top {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 12px 24px; background: #fff; border-bottom: 1px solid #e2e8f0;
+}
+.brand { font-weight: 800; font-size: 18px; white-space: nowrap; }
+.brand span { color: #2563eb; }
+.gu-select { display: flex; align-items: center; gap: 6px; border: 1px solid #cbd5e1; border-radius: 10px; padding: 4px 10px; font-weight: 800; font-size: 16px; }
+.gu-select select { border: 0; font: inherit; background: transparent; cursor: pointer; }
+.home-when { font-size: 13px; color: #64748b; }
+.home-spacer { flex: 1; }
+.home-top .link-btn { font-size: 13px; color: #2563eb; font-weight: 700; background: none; border: 0; cursor: pointer; padding: 4px 6px; }
+
+.home-main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 20px; padding: 20px 24px; max-width: 1360px; margin: 0 auto; }
+.home-hero {
+  border-radius: 16px; padding: 18px 22px; display: flex; align-items: center; gap: 18px;
+  color: #fff; background: linear-gradient(135deg, #f97316, #ea580c);
+}
+.home-hero.rank-1 { background: linear-gradient(135deg, #eab308, #ca8a04); }
+.home-hero.rank-3 { background: linear-gradient(135deg, #ef4444, #b91c1c); }
+.home-hero.calm { background: linear-gradient(135deg, #22c55e, #15803d); }
+.home-hero .muted, .home-hero .hz-warn { color: #fff; margin: 0; }
+.hero-icon { font-size: 44px; line-height: 1; }
+.hero-t { font-size: 13px; opacity: .9; }
+.hero-h { font-size: 26px; font-weight: 800; margin: 2px 0 4px; }
+.hero-s { font-size: 14px; }
+.hero-side { margin-left: auto; background: rgba(255, 255, 255, .18); border-radius: 10px; padding: 10px 14px; font-size: 13px; line-height: 1.6; }
+
+.home-sec { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; font-weight: 700; color: #334155; margin: 18px 2px 8px; }
+.home-sec span { font-weight: 400; color: #94a3b8; font-size: 12px; }
+.home-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.home-card { display: block; background: #fff; border: 1px solid #e2e8f0; border-top: 5px solid #eab308; border-radius: 12px; padding: 14px 16px; transition: box-shadow .15s; }
+.home-card:hover { box-shadow: 0 6px 18px rgba(15, 23, 42, .1); }
+.home-card.fire { border-top-color: #94a3b8; }
+.hc-head { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 16px; }
+.hc-icon { font-size: 22px; }
+.hc-go { margin-left: auto; font-size: 13px; color: #2563eb; font-weight: 700; }
+.hc-text { font-size: 13px; color: #475569; margin-top: 8px; line-height: 1.55; }
+.hc-spark { display: flex; align-items: flex-end; gap: 1px; height: 28px; margin-top: 8px; }
+.hc-spark i, .gp-bars i { flex: 1; border-radius: 2px 2px 0 0; }
+.home-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.home-chip { background: #fff; border: 1px solid #e2e8f0; border-radius: 999px; padding: 6px 12px; font-size: 13px; color: #475569; }
+.home-chip:hover { border-color: #93c5fd; }
+
+.home-box { display: block; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 14px 16px; margin-bottom: 14px; }
+.home-box h4 { margin: 0 0 8px; font-size: 14px; display: flex; justify-content: space-between; gap: 8px; }
+.home-box h4 span { font-weight: 400; color: #94a3b8; font-size: 12px; }
+#home-mini { width: 100%; height: auto; background: #eef2f6; border-radius: 8px; }
+.mini-label { font-size: 13px; font-weight: 800; fill: #0f172a; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+.tl { display: grid; grid-template-columns: 96px repeat(8, 1fr); gap: 3px; align-items: center; font-size: 12px; }
+.tl-h { color: #94a3b8; text-align: center; font-size: 11px; }
+.tl-l { font-weight: 600; color: #334155; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-c { height: 18px; border-radius: 3px; }
+.tip-row { display: flex; gap: 8px; font-size: 13px; padding: 8px 0; border-top: 1px solid #f1f5f9; line-height: 1.5; }
+.tip-row:first-child { border-top: 0; }
+.tip-row b { white-space: nowrap; }
+.home-foot { max-width: 1360px; margin: 0 auto; padding: 0 24px 24px; font-size: 12px; color: #64748b; }
+
+/* ── ② 재난 지도 ──────────────────────────── */
+.gu-panel {
+  position: absolute; top: 12px; left: 12px; bottom: 12px; z-index: 1000; width: 360px;
+  flex-direction: column; background: #fff; border-radius: 14px; box-shadow: 0 8px 24px rgba(15, 23, 42, .18);
+  padding: 14px 16px; overflow: hidden;
+  font-family: "Pretendard", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+}
+.gu-back { align-self: flex-start; border: 1px solid #cbd5e1; border-radius: 999px; padding: 5px 12px; font-size: 13px; font-weight: 700; color: #0f172a; text-decoration: none; }
+.gu-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; flex-shrink: 0; }
+.gu-tab { border: 1px solid #e2e8f0; border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 700; color: #0f172a; text-decoration: none; white-space: nowrap; }
+.gu-tab.on { background: #0f172a; color: #fff; border-color: #0f172a; }
+.gu-body { overflow-y: auto; flex: 1; min-height: 0; }
+.gp-title { font-size: 19px; margin: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.gp-now { font-size: 14px; color: #334155; margin: 4px 0 6px; }
+.gp-sub { font-size: 12px; color: #64748b; margin-top: 10px; font-weight: 700; }
+.gp-bars { display: flex; align-items: flex-end; gap: 2px; height: 80px; margin: 8px 0 4px; }
+.gp-hrs { display: flex; justify-content: space-between; font-size: 10px; color: #94a3b8; }
+.gp-rows { display: grid; grid-template-columns: auto 1fr; margin: 10px 0 0; font-size: 13px; }
+.gp-rows dt, .gp-rows dd { padding: 7px 0; border-top: 1px solid #f1f5f9; margin: 0; }
+.gp-rows dt { color: #64748b; padding-right: 12px; }
+.gp-rows dd { text-align: right; font-weight: 600; color: #0f172a; }
+.gp-tips, .gp-facts { margin: 8px 0 0; padding: 10px 12px 10px 28px; background: #f1f5f9; border-radius: 8px; font-size: 13px; line-height: 1.55; color: #334155; }
+.gp-facts { background: #fff7ed; }
+.gp-note { font-size: 13px; color: #475569; margin: 8px 0 0; }
+.gu-days { position: absolute; top: 12px; left: 392px; z-index: 1000; }
+.gu-days .pill-btn:disabled { opacity: .4; cursor: default; }
+/* 확대·축소 버튼이 설명 패널에 가리지 않게 */
+body.view-gu .leaflet-top.leaflet-left { left: 384px; top: 50px; }
+.gu-label { background: none; border: 0; font-size: 12px; font-weight: 700; color: #0f172a; white-space: nowrap; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; transform: translate(-50%, -50%); pointer-events: none; }
+.gu-label.mine { font-size: 14px; font-weight: 800; }
+
+/* ── 좁은 화면 (휴대폰) ────────────────────── */
+@media (max-width: 780px) {
+  .home-top { padding: 10px 14px; gap: 8px; }
+  .home-when { order: 5; width: 100%; }
+  .home-main { grid-template-columns: 1fr; padding: 12px 14px; gap: 12px; }
+  .home-hero { flex-wrap: wrap; padding: 14px 16px; }
+  .hero-h { font-size: 21px; }
+  .hero-side { margin-left: 0; width: 100%; }
+  .home-cards { grid-template-columns: 1fr; }
+  .home-foot { padding: 0 14px 18px; }
+  .gu-panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 48vh; border-radius: 18px 18px 0 0; padding: 12px 14px; }
+  .gu-tabs { flex-wrap: nowrap; overflow-x: auto; margin: 8px 0; }
+  .gu-days { left: auto; right: 12px; }
+  body.view-gu .leaflet-top.leaflet-left { left: 0; top: 52px; }
+  .gu-tabs { padding-bottom: 2px; }
+  .gu-back { position: fixed; top: 12px; left: 12px; z-index: 1001; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .15); }
+}
+/* 설명 패널 안 범례 간격 */
+.gu-body .hz-legend { margin-top: 10px; }
