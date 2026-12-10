@@ -375,7 +375,6 @@ def actions_heat(r: Reading) -> list[str]:
 
 _json_cache: dict[Path, tuple[float, dict[str, Any]]] = {}
 MIN_CAUSE_FIRES = 10  # 시도 원인 비율은 원인이 확인된 산불이 이만큼 있을 때만 보인다
-MIN_BAND_DAYS = 30  # 실효습도 구간 배수는 그 구간인 시도-날이 이만큼 있을 때만 보인다
 
 
 def _cached_json(path: Path) -> dict[str, Any]:
@@ -388,6 +387,12 @@ def _cached_json(path: Path) -> dict[str, Any]:
         hit = (mtime, json.loads(path.read_text(encoding="utf-8")))
         _json_cache[path] = hit
     return hit[1]
+
+
+def rate_text(rate: dict[str, Any]) -> str:
+    """'평균의 2.71배, 95% 구간 2.3~3.1배' (basket_rules.band_rates 결과 한 줄)."""
+    ci = rate.get("ci95")
+    return f"평균의 {rate['vs_average']}배" + (f", 95% 구간 {ci[0]}~{ci[1]}배" if ci else "")
 
 
 def _wildfire_rules() -> dict[str, Any]:
@@ -418,13 +423,14 @@ def wildfire_context(sido: str, day: dict[str, Any]) -> dict[str, Any]:
     period = data.get("period", "")
     rate = (data.get("month_rate") or {}).get(f"월:{m}월") or {}
     evidence = None
-    if rate.get("vs_average") is not None:
+    # 95% 구간이 1배를 포함하면(clear 아님) '많다/적다'고 말하지 않는다 (basket_rules.band_rates)
+    if rate.get("clear"):
         more = "많이 나는 달" if rate["vs_average"] >= 1 else "적게 나는 달"
-        evidence = f"{m}월은 산불이 평균보다 {more}이에요 (평균 달의 {rate['vs_average']}배, 산림청 산불통계 {period})"
+        evidence = f"{m}월은 산불이 평균보다 {more}이에요. 시도 하루 산불 수가 {rate_text(rate)} (산림청 산불통계 {period})"
     he_band = _humidity_band(day.get("values", {}).get("he"))
     he_rate = (data.get("humidity_rate") or {}).get(he_band or "", {})
-    if he_rate.get("vs_average") and he_rate.get("sido_days", 0) >= MIN_BAND_DAYS:  # 날이 너무 적은 구간(예: 25% 이하 1일)은 빼기
-        evidence = (evidence + " · " if evidence else "") + f"실효습도가 이 정도인 날은 산불이 평균의 {he_rate['vs_average']}배"
+    if he_rate.get("clear"):
+        evidence = (evidence + " · " if evidence else "") + f"실효습도가 이 정도인 날은 산불이 {rate_text(he_rate)}"
     by_sido = (data.get("sido_causes") or {}).get(sido) or {}
     known = by_sido.get("known", 0)
     causes = by_sido.get("top", []) if known >= MIN_CAUSE_FIRES else []  # 건수가 너무 적으면 비율을 보이지 않는다

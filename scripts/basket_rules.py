@@ -68,22 +68,47 @@ def mine_pairs(
     return rules, stats, n_tests, item_counts
 
 
-def band_rates(unit_days: Counter, cases: Counter, labels: list[str]) -> dict[str, dict[str, Any]]:
-    """구간별 '하루 발생 수'와 평균 대비 배수.
+MIN_UNITS_FOR_CI = 30  # 구간의 시도-날이 이보다 적으면 구간 추정이 불안정해 '근거 부족'으로 둔다
+Z95 = 1.96
 
-    unit_days: 구간 → (시도-날짜) 수, cases: 구간 → 발생 건수. 폭염의 기온 구간, 산불의 실효습도 구간에 쓴다.
+
+def band_rates(unit_band: dict[Any, str | None], unit_cases: Counter, labels: list[str]) -> dict[str, dict[str, Any]]:
+    """구간별 '하루 발생 수', 평균 대비 배수, 그 배수의 95% 구간.
+
+    unit_band: 단위(시도, 날짜) → 그날 구간 (예: '체감:33-35도', '실효습도:25-35', '월:4월'). None이면 빼고 센다.
+    unit_cases: 단위 → 그날 발생 건수 (없으면 0).
+
+    95% 구간은 구간 안 단위들의 하루 건수 평균 ± 1.96 × 표준오차를 전체 평균으로 나눈 것이다.
+    포아송 가정 대신 실제 날마다의 흩어짐(표준편차)을 써서, 폭염 하루에 환자가 몰리는 것처럼
+    한 날에 건수가 뭉치는 경우에도 구간이 지나치게 좁아지지 않게 했다. 날 사이 상관(연속된 더위)은 반영하지 못한다.
+    clear: 구간이 1배를 포함하지 않아 '평균과 다르다'고 말할 수 있는지. 화면은 clear인 것만 근거로 보인다.
     """
-    total_days, total_cases = sum(unit_days.values()), sum(cases.values())
-    base = total_cases / total_days if total_days else 0
+    groups: dict[str, list[int]] = {label: [] for label in labels}
+    for unit, band in unit_band.items():
+        if band in groups:
+            groups[band].append(unit_cases.get(unit, 0))
+    all_counts = [x for xs in groups.values() for x in xs]
+    base = sum(all_counts) / len(all_counts) if all_counts else 0.0
     out = {}
     for label in labels:
-        d, c = unit_days.get(label, 0), cases.get(label, 0)
-        out[label] = {
-            "sido_days": d,
+        xs = groups[label]
+        n, c = len(xs), sum(xs)
+        row: dict[str, Any] = {
+            "sido_days": n,
             "cases": c,
-            "cases_per_sido_day": round(c / d, 2) if d else None,
-            "vs_average": round((c / d) / base, 2) if d and base else None,
+            "cases_per_sido_day": round(c / n, 2) if n else None,
+            "vs_average": round((c / n) / base, 2) if n and base else None,
+            "ci95": None,
+            "clear": False,
         }
+        if n >= MIN_UNITS_FOR_CI and base:
+            mean = c / n
+            var = sum((x - mean) ** 2 for x in xs) / (n - 1)
+            half = Z95 * (var / n) ** 0.5
+            lo, hi = max(0.0, (mean - half) / base), (mean + half) / base
+            row["ci95"] = [round(lo, 2), round(hi, 2)]
+            row["clear"] = lo > 1.0 or hi < 1.0
+        out[label] = row
     return out
 
 

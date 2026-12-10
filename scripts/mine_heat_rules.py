@@ -148,7 +148,12 @@ def main() -> None:
         if years is not None and year not in years:
             continue
         if len(basket) >= 2:
-            records.append({"year": year, "basket": basket, "sigungu": f"{row.get('발생시도', '')} {row.get('발생시군구', '')}".strip()})
+            records.append({
+                "year": year,
+                "basket": basket,
+                "unit": (row.get("발생시도", ""), row.get("발생일자", "")[:10]),  # 시도-날 (구간별 하루 환자 수에 씀)
+                "sigungu": f"{row.get('발생시도', '')} {row.get('발생시군구', '')}".strip(),
+            })
     n = len(records)
     if n == 0:
         raise SystemExit("조건에 맞는 행이 없습니다. --years 를 확인하세요.")
@@ -163,20 +168,21 @@ def main() -> None:
     print(f"[3/3] 본페로니(유의수준 0.05/{n_tests:,}) + 향상도 {miner.MIN_LIFT} 이상: 규칙 {len(rules)}개")
     basket_rules.print_rules(rules, "명")
 
-    # 기온 구간별 '하루 환자 수': 시도-날짜마다 그날 기온 구간을 정하고, 구간별로 (환자 수 / 해당 시도-날짜 수)를 낸다.
-    # 화재의 향상도처럼 '이 조건인 날은 평소의 몇 배'를 보여줘서, 예보 기온으로 알림을 판단할 때 쓴다.
+    # 온도 구간별 '하루 환자 수': 시도-날마다 그날 온도 구간을 정하고, 구간별 하루 평균 환자 수를 전체 평균과
+    # 비교한다 (95% 구간 포함, basket_rules.band_rates). 예보 온도로 알림을 낼 때 '이 구간은 평소의 몇 배' 근거.
     temp_rate = {}
     if tmax:
-        day_counts: Counter = Counter()
-        for sido, days in tmax.items():
-            for day, val in days.items():
-                if years is None or int(day[:4]) in years:
-                    day_counts[temp_item(val, prefix)] += 1
-        case_counts = Counter(i for r in records for i in r["basket"] if i.startswith(prefix + ":"))
-        temp_rate = basket_rules.band_rates(day_counts, case_counts, temp_labels(prefix))
-        print(f"      {prefix} 구간별 시도 하루 평균 환자 수 (평균 대비):")
+        units = {
+            (sido, day): temp_item(val, prefix)
+            for sido, days in tmax.items()
+            for day, val in days.items()
+            if years is None or int(day[:4]) in years
+        }
+        patients = Counter(r["unit"] for r in records)
+        temp_rate = basket_rules.band_rates(units, patients, temp_labels(prefix))
+        print(f"      {prefix} 구간별 시도 하루 평균 환자 수 (평균 대비, 95% 구간):")
         for label, v in temp_rate.items():
-            print(f"        {label}: {v['cases_per_sido_day']}명 ({v['vs_average']}배, {v['sido_days']:,}시도-일)")
+            print(f"        {label}: {v['cases_per_sido_day']}명 ({v['vs_average']}배 {v['ci95']}, {v['sido_days']:,}시도-일)")
 
     sigungu = Counter(r["sigungu"] for r in records)
     out = {

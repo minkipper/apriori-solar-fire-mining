@@ -149,6 +149,14 @@ def read_rows(path: Path, limit: int | None = None) -> list[dict[str, str]]:
     raise SystemExit(f"인코딩을 알 수 없습니다: {path}")
 
 
+def fire_date(row: dict[str, str]) -> str | None:
+    """발생 날짜 'YYYY-MM-DD' (일자가 비었거나 틀리면 None)."""
+    try:
+        return date(int(row["발생일시_년"]), int(row["발생일시_월"]), int(row.get("발생일시_일", ""))).isoformat()
+    except (KeyError, ValueError):
+        return None
+
+
 def build_fire_basket(row: dict[str, str], humidity: dict[str, dict[str, float]] | None = None) -> tuple[int | None, str | None, set[str]]:
     """산불 1건 → (연도, 시도, 장바구니). 재난마다 바꿔 끼우는 부분은 이 함수뿐이다."""
     items: set[str] = set()
@@ -170,11 +178,7 @@ def build_fire_basket(row: dict[str, str], humidity: dict[str, dict[str, float]]
     if cause not in UNUSABLE_CAUSES:
         items.add(f"원인:{cause}")
     if humidity and sido:
-        try:
-            day = date(year, month, int(row.get("발생일시_일", ""))).isoformat()
-        except ValueError:
-            day = ""
-        h_item = humidity_item(humidity.get(sido, {}).get(day))
+        h_item = humidity_item(humidity.get(sido, {}).get(fire_date(row) or ""))
         if h_item:
             items.add(h_item)
     return year, sido, items
@@ -199,7 +203,7 @@ def main() -> None:
         year, sido, basket = build_fire_basket(row, humidity)
         if year is None or (years is not None and year not in years):
             continue
-        records.append({"year": year, "sido": sido, "basket": basket})
+        records.append({"year": year, "sido": sido, "date": fire_date(row), "basket": basket})
     n = len(records)
     if n == 0:
         raise SystemExit("조건에 맞는 행이 없습니다. --years 를 확인하세요.")
@@ -215,25 +219,30 @@ def main() -> None:
     print(f"[3/3] 본페로니(유의수준 0.05/{n_tests:,}) + 향상도 {miner.MIN_LIFT} 이상: 규칙 {len(rules)}개")
     basket_rules.print_rules(rules, "건", limit=10)
 
-    # 달별 산불 수를 '평균 달'과 비교 (예보 화면에 '4월은 평균 달의 2.9배' 같은 근거로 쓴다).
-    # 2025년은 9월까지만 있어서 10-12월이 조금 낮게 나온다.
-    month_counts = Counter(i for r in records for i in r["basket"] if i.startswith("월:"))
-    avg_month = n / 12
-    month_rate = {f"월:{m}월": {"fires": month_counts.get(f"월:{m}월", 0), "vs_average": round(month_counts.get(f"월:{m}월", 0) / avg_month, 2)} for m in range(1, 13)}
-    print("      달별 산불 수 (평균 달 대비): " + ", ".join(f"{m}월 {v['vs_average']}배" for m, v in ((k[2:-1], v) for k, v in month_rate.items())))
+    # 단위는 '시도-날'. 그날 산불 수를 세서 구간(달, 실효습도)별 하루 평균을 전체 평균과 비교하고 95% 구간을 붙인다.
+    # 기간은 첫해 1월 1일 ~ 마지막 산불 날 (2025년은 9월까지만 있어 10-12월은 3년치로 계산된다).
+    fires_per_unit = Counter((r["sido"], r["date"]) for r in records if r["sido"] and r["date"])
+    last = max(r["date"] for r in records if r["date"])
+    span = [date(year_list[0], 1, 1) + timedelta(days=k) for k in range((date.fromisoformat(last) - date(year_list[0], 1, 1)).days + 1)]
+    all_sido = sorted({r["sido"] for r in records if r["sido"]})
+    month_units = {(s, d.isoformat()): f"월:{d.month}월" for s in all_sido for d in span}
+    month_rate = basket_rules.band_rates(month_units, fires_per_unit, [f"월:{m}월" for m in range(1, 13)])
+    print("      달별 시도 하루 산불 수 (평균 대비, 95% 구간):")
+    for label, v in month_rate.items():
+        print(f"        {label}: {v['vs_average']}배 {v['ci95']} {'평균과 다름' if v['clear'] else '평균과 구별 안 됨'}")
 
     humidity_rate = {}
     if humidity:
-        unit_days: Counter = Counter()
-        for sido, days in humidity.items():
-            for day, he in days.items():
-                if years is None or int(day[:4]) in years:
-                    unit_days[humidity_item(he)] += 1
-        cases = Counter(i for r in records for i in r["basket"] if i.startswith("실효습도:"))
-        humidity_rate = basket_rules.band_rates(unit_days, cases, [b for _, b in HUMIDITY_BANDS] + [HUMIDITY_TOP])
-        print("      실효습도 구간별 시도 하루 산불 수 (평균 대비):")
+        he_units = {
+            (sido, day): humidity_item(he)
+            for sido, days in humidity.items()
+            for day, he in days.items()
+            if years is None or int(day[:4]) in years
+        }
+        humidity_rate = basket_rules.band_rates(he_units, fires_per_unit, [b for _, b in HUMIDITY_BANDS] + [HUMIDITY_TOP])
+        print("      실효습도 구간별 시도 하루 산불 수 (평균 대비, 95% 구간):")
         for label, v in humidity_rate.items():
-            print(f"        {label}: {v['cases_per_sido_day']}건 ({v['vs_average']}배, {v['sido_days']:,}시도-일)")
+            print(f"        {label}: {v['cases_per_sido_day']}건 ({v['vs_average']}배 {v['ci95']}, {v['sido_days']:,}시도-일)")
 
     # 시도별 원인 상위 3개와 비율 (원인미상·기타 제외한 건수 기준). 알림 문구의 '이 지역은 무엇을 조심' 근거.
     sido_causes = {}

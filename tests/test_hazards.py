@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -191,9 +192,50 @@ class WildfireContextTest(unittest.TestCase):
         self.assertIn("3월은 산불이 평균보다 많이 나는 달", ctx["evidence"])
         self.assertTrue(ctx["facts"] and ctx["facts"][0].startswith("경상북도 산불 원인"))
 
+    def test_month_not_different_from_average_is_not_claimed(self):
+        # 1월은 하루 산불 수 95% 구간이 1배를 포함한다 → '많다/적다'고 말하지 않는다
+        ctx = fh.wildfire_context("경상북도", {"date": "2026-01-10", "values": {}})
+        self.assertIsNone(ctx["evidence"])
+        ctx = fh.wildfire_context("경상북도", {"date": "2026-03-10", "values": {"he": 30.0}})
+        self.assertIn("95% 구간", ctx["evidence"])
+
     def test_few_fires_hide_cause_shares(self):
         ctx = fh.wildfire_context("제주특별자치도", {"date": "2026-03-10", "values": {}})
         self.assertEqual(ctx["facts"], [])  # 원인이 확인된 산불이 10건 미만이면 비율을 보이지 않는다
+
+
+class BandRateTest(unittest.TestCase):
+    """basket_rules.band_rates: 구간별 하루 건수 배수와 95% 구간."""
+
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import basket_rules  # noqa: E402
+
+        self.br = basket_rules
+
+    def test_clear_only_when_interval_excludes_one(self):
+        units = {("A", d): "hot" for d in range(100)} | {("A", 100 + d): "mild" for d in range(100)}
+        cases = Counter({("A", d): 3 for d in range(100)} | {("A", 100 + d): 1 for d in range(100)})
+        out = self.br.band_rates(units, cases, ["hot", "mild"])
+        self.assertEqual(out["hot"]["vs_average"], 1.5)
+        self.assertTrue(out["hot"]["clear"] and out["mild"]["clear"])
+        same = Counter({u: 2 for u in units})
+        self.assertFalse(self.br.band_rates(units, same, ["hot", "mild"])["hot"]["clear"])
+
+    def test_clustered_days_widen_interval(self):
+        # 같은 평균(하루 1건)이라도 한 날에 몰리면 구간이 넓어진다
+        units = {("A", d): "x" for d in range(200)} | {("B", d): "y" for d in range(200)}
+        even = Counter({("A", d): 1 for d in range(200)} | {("B", d): 1 for d in range(200)})
+        lumpy = Counter({("A", d): 20 for d in range(0, 200, 20)} | {("B", d): 1 for d in range(200)})
+        w_even = self.br.band_rates(units, even, ["x", "y"])["x"]["ci95"]
+        w_lumpy = self.br.band_rates(units, lumpy, ["x", "y"])["x"]["ci95"]
+        self.assertLess(w_even[1] - w_even[0], w_lumpy[1] - w_lumpy[0])
+
+    def test_small_band_has_no_interval(self):
+        units = {("A", d): "rare" for d in range(5)} | {("A", 5 + d): "common" for d in range(100)}
+        out = self.br.band_rates(units, Counter({("A", 0): 1}), ["rare", "common"])
+        self.assertIsNone(out["rare"]["ci95"])
+        self.assertFalse(out["rare"]["clear"])
 
 
 class LandslideTest(unittest.TestCase):

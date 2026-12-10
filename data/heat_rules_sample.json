@@ -22,33 +22,55 @@
     "l1_pair_buckets_used": 1081,
     "colliding_l1_pairs": 0,
     "bucket_to_triangular_ratio": 30.3,
-    "seconds": 0.051
+    "seconds": 0.058,
+    "min_count": 81
   },
   "bonferroni_tests": 1081,
+  "temperature_basis": "기온",
   "temperature_rate": {
     "기온:30도미만": {
       "sido_days": 2996,
       "cases": 1001,
       "cases_per_sido_day": 0.33,
-      "vs_average": 0.21
+      "vs_average": 0.21,
+      "ci95": [
+        0.19,
+        0.24
+      ],
+      "clear": true
     },
     "기온:30-33도": {
       "sido_days": 1453,
       "cases": 3677,
       "cases_per_sido_day": 2.53,
-      "vs_average": 1.61
+      "vs_average": 1.61,
+      "ci95": [
+        1.49,
+        1.74
+      ],
+      "clear": true
     },
     "기온:33-35도": {
       "sido_days": 481,
       "cases": 1924,
       "cases_per_sido_day": 4.0,
-      "vs_average": 2.55
+      "vs_average": 2.55,
+      "ci95": [
+        2.25,
+        2.85
+      ],
+      "clear": true
     },
     "기온:35도이상": {
       "sido_days": 272,
       "cases": 1562,
       "cases_per_sido_day": 5.74,
-      "vs_average": 3.66
+      "vs_average": 3.66,
+      "ci95": [
+        2.95,
+        4.37
+      ],
+      "clear": true
     }
   },
   "rules": [
@@ -86,7 +108,7 @@
       "lift": 3.51,
       "conf_a_to_b": 0.143,
       "conf_b_to_a": 0.366,
-      "p_value": 7.137217779988542e-31
+      "p_value": 7.137217779988643e-31
     },
     {
       "items": [
@@ -110,7 +132,7 @@
       "lift": 3.01,
       "conf_a_to_b": 0.326,
       "conf_b_to_a": 0.226,
-      "p_value": 3.1989374313221195e-40
+      "p_value": 3.1989374313221648e-40
     },
     {
       "items": [
@@ -146,7 +168,7 @@
       "lift": 2.55,
       "conf_a_to_b": 0.179,
       "conf_b_to_a": 0.313,
-      "p_value": 6.45232092660719e-28
+      "p_value": 6.452320926607282e-28
     },
     {
       "items": [
@@ -158,7 +180,7 @@
       "lift": 2.39,
       "conf_a_to_b": 0.313,
       "conf_b_to_a": 0.249,
-      "p_value": 2.5605836367106558e-36
+      "p_value": 2.560583636710619e-36
     },
     {
       "items": [
@@ -242,7 +264,7 @@
       "lift": 1.73,
       "conf_a_to_b": 0.099,
       "conf_b_to_a": 0.342,
-      "p_value": 1.0140597631995864e-10
+      "p_value": 1.0140597631996007e-10
     },
     {
       "items": [
@@ -278,7 +300,7 @@
       "lift": 1.71,
       "conf_a_to_b": 0.224,
       "conf_b_to_a": 0.356,
-      "p_value": 1.3203120868401317e-22
+      "p_value": 1.3203120868401694e-22
     },
     {
       "items": [
@@ -350,7 +372,7 @@
       "lift": 1.6,
       "conf_a_to_b": 0.211,
       "conf_b_to_a": 0.093,
-      "p_value": 6.2229541005367355e-06
+      "p_value": 6.2229541005367795e-06
     },
     {
       "items": [
@@ -386,7 +408,7 @@
       "lift": 1.56,
       "conf_a_to_b": 0.084,
       "conf_b_to_a": 0.364,
-      "p_value": 7.671257456230519e-08
+      "p_value": 7.67125745623041e-08
     },
     {
       "items": [
@@ -422,7 +444,7 @@
       "lift": 1.43,
       "conf_a_to_b": 0.188,
       "conf_b_to_a": 0.133,
-      "p_value": 2.5754938562470606e-05
+      "p_value": 2.5754938562470975e-05
     },
     {
       "items": [
@@ -446,7 +468,7 @@
       "lift": 1.41,
       "conf_a_to_b": 0.452,
       "conf_b_to_a": 0.613,
-      "p_value": 2.0184626891905896e-46
+      "p_value": 2.0184626891910485e-46
     },
     {
       "items": [

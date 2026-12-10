@@ -25,58 +25,142 @@
     "l1_pair_buckets_used": 946,
     "colliding_l1_pairs": 0,
     "bucket_to_triangular_ratio": 34.6,
-    "seconds": 0.028,
+    "seconds": 0.014,
     "min_count": 20
   },
   "bonferroni_tests": 946,
   "month_rate": {
     "월:1월": {
-      "fires": 187,
-      "vs_average": 1.11
+      "sido_days": 2108,
+      "cases": 187,
+      "cases_per_sido_day": 0.09,
+      "vs_average": 1.01,
+      "ci95": [
+        0.85,
+        1.16
+      ],
+      "clear": false
     },
     "월:2월": {
-      "fires": 339,
-      "vs_average": 2.01
+      "sido_days": 1921,
+      "cases": 339,
+      "cases_per_sido_day": 0.18,
+      "vs_average": 2.0,
+      "ci95": [
+        1.74,
+        2.27
+      ],
+      "clear": true
     },
     "월:3월": {
-      "fires": 529,
-      "vs_average": 3.14
+      "sido_days": 2108,
+      "cases": 529,
+      "cases_per_sido_day": 0.25,
+      "vs_average": 2.85,
+      "ci95": [
+        2.53,
+        3.17
+      ],
+      "clear": true
     },
     "월:4월": {
-      "fires": 434,
-      "vs_average": 2.58
+      "sido_days": 2040,
+      "cases": 434,
+      "cases_per_sido_day": 0.21,
+      "vs_average": 2.42,
+      "ci95": [
+        2.08,
+        2.76
+      ],
+      "clear": true
     },
     "월:5월": {
-      "fires": 170,
-      "vs_average": 1.01
+      "sido_days": 2108,
+      "cases": 170,
+      "cases_per_sido_day": 0.08,
+      "vs_average": 0.92,
+      "ci95": [
+        0.75,
+        1.08
+      ],
+      "clear": false
     },
     "월:6월": {
-      "fires": 92,
-      "vs_average": 0.55
+      "sido_days": 2040,
+      "cases": 92,
+      "cases_per_sido_day": 0.05,
+      "vs_average": 0.51,
+      "ci95": [
+        0.4,
+        0.62
+      ],
+      "clear": true
     },
     "월:7월": {
-      "fires": 14,
-      "vs_average": 0.08
+      "sido_days": 2108,
+      "cases": 14,
+      "cases_per_sido_day": 0.01,
+      "vs_average": 0.08,
+      "ci95": [
+        0.03,
+        0.12
+      ],
+      "clear": true
     },
     "월:8월": {
-      "fires": 16,
-      "vs_average": 0.1
+      "sido_days": 2108,
+      "cases": 16,
+      "cases_per_sido_day": 0.01,
+      "vs_average": 0.09,
+      "ci95": [
+        0.04,
+        0.13
+      ],
+      "clear": true
     },
     "월:9월": {
-      "fires": 20,
-      "vs_average": 0.12
+      "sido_days": 1717,
+      "cases": 20,
+      "cases_per_sido_day": 0.01,
+      "vs_average": 0.13,
+      "ci95": [
+        0.07,
+        0.19
+      ],
+      "clear": true
     },
     "월:10월": {
-      "fires": 39,
-      "vs_average": 0.23
+      "sido_days": 1581,
+      "cases": 39,
+      "cases_per_sido_day": 0.02,
+      "vs_average": 0.28,
+      "ci95": [
+        0.19,
+        0.37
+      ],
+      "clear": true
     },
     "월:11월": {
-      "fires": 90,
-      "vs_average": 0.53
+      "sido_days": 1530,
+      "cases": 90,
+      "cases_per_sido_day": 0.06,
+      "vs_average": 0.67,
+      "ci95": [
+        0.52,
+        0.82
+      ],
+      "clear": true
     },
     "월:12월": {
-      "fires": 90,
-      "vs_average": 0.53
+      "sido_days": 1581,
+      "cases": 90,
+      "cases_per_sido_day": 0.06,
+      "vs_average": 0.65,
+      "ci95": [
+        0.51,
+        0.79
+      ],
+      "clear": true
     }
   },
   "humidity_rate": {
@@ -84,25 +168,42 @@
       "sido_days": 1,
       "cases": 1,
       "cases_per_sido_day": 1.0,
-      "vs_average": 11.52
+      "vs_average": 11.52,
+      "ci95": null,
+      "clear": false
     },
     "실효습도:25-35": {
       "sido_days": 252,
       "cases": 106,
       "cases_per_sido_day": 0.42,
-      "vs_average": 4.85
+      "vs_average": 4.85,
+      "ci95": [
+        3.59,
+        6.1
+      ],
+      "clear": true
     },
     "실효습도:35-50": {
       "sido_days": 3812,
       "cases": 896,
       "cases_per_sido_day": 0.24,
-      "vs_average": 2.71
+      "vs_average": 2.71,
+      "ci95": [
+        2.48,
+        2.94
+      ],
+      "clear": true
     },
     "실효습도:50초과": {
       "sido_days": 19208,
       "cases": 1017,
       "cases_per_sido_day": 0.05,
-      "vs_average": 0.61
+      "vs_average": 0.61,
+      "ci95": [
+        0.56,
+        0.66
+      ],
+      "clear": true
     }
   },
   "sido_counts": {

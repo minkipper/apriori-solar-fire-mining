@@ -123,7 +123,8 @@ def get_overview(date: str | None = None) -> dict[str, Any]:
         for d in per_day:
             v = d["values"]
             band = band_for(v.get("feels") if basis == "체감" else v.get("tmax"), basis)
-            d.update(band=band, vs_average=rate.get(band or "", {}).get("vs_average"))
+            r = rate.get(band or "", {})
+            d.update(band=band, vs_average=r.get("vs_average"), rate=r if r.get("clear") else None)
         worst = max(per_day, key=lambda x: (x["rank"], x["values"].get("feels") or x["values"].get("tmax") or -99))
         regions.append({
             "sido": sido,
@@ -131,8 +132,9 @@ def get_overview(date: str | None = None) -> dict[str, Any]:
             "lon": lon,
             "days": per_day,
             "worst": worst,
-            "evidence": f"이 {'체감온도' if basis == '체감' else '기온'} 구간에서 시도 하루 환자 수는 평균의 {worst['vs_average']}배였어요"
-            if worst.get("vs_average")
+            # 95% 구간이 1배를 포함하면 근거로 말하지 않는다 (basket_rules.band_rates의 clear)
+            "evidence": f"이 {'체감온도' if basis == '체감' else '기온'} 구간에서 시도 하루 환자 수는 {fh.rate_text(worst['rate'])}였어요"
+            if worst.get("rate")
             else None,
             "patterns": _patterns_for(sido, worst.get("band"), rules),
         })
@@ -182,8 +184,8 @@ def alert_text(region: dict[str, Any], day: dict[str, Any], past: bool = False) 
     lines = [
         f"[{title} {day['level']} 예방 안내] {day['date']} {region['sido']} {fh.describe_heat(reading)} {'기록 (과거 날짜로 시험)' if past else '예상'}",
     ]
-    if day.get("vs_average"):
-        lines.append(f"과거 기록에서 이 온도대의 하루 온열질환자는 평균의 {day['vs_average']}배였습니다.")
+    if day.get("rate"):
+        lines.append(f"과거 기록에서 이 온도대의 하루 온열질환자는 {fh.rate_text(day['rate'])}였습니다.")
     pats = [p for p in region.get("patterns", []) if not any(i.startswith("시도:") for i in p["items"])][:2]
     if pats:
         lines.append("특히 " + ", ".join(_pattern_text(p["items"]) for p in pats) + " 조합에서 환자가 많았습니다.")
