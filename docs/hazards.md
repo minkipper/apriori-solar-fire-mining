@@ -38,6 +38,7 @@ scripts/mine_wildfire_rules.py 산불 1건 → 장바구니 (원인 묶기 CAUSE
 scripts/summarize_landslides.py 산사태 이력 → 시도·시군구·호우 사건별 요약 (호우 탭 근거)
 scripts/fetch_heat_weather.py  과거 최고 체감온도·최고기온 (폭염 규칙용)
 scripts/fetch_fire_weather.py  과거 습도·풍속 (산불 규칙의 실효습도용)
+scripts/archive_weather.py     위 두 파일이 함께 쓰는 Open-Meteo 과거 날씨 받기 (시도 대표 지점마다 한 번, 다시 시도)
 static/hazards.js              탭 버튼·목록·지도 표시 (서버 목록대로 그림, 재난별 코드 없음)
 tests/test_hazards.py          특보 경계값 시험 (인터넷 없이)
 ```
