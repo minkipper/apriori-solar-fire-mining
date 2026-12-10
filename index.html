@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>재난관리구</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <!-- Leaflet은 CDN에서 받는다. integrity: 받은 파일이 1.9.4 원본과 같을 때만 쓴다 (버전을 바꾸면 leafletjs.com/download.html의 값으로 함께 바꾼다) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <link rel="stylesheet" href="static/style.css" />
   <link rel="stylesheet" href="static/local.css" />
 </head>
@@ -219,7 +220,7 @@
     </div>
   </div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <!-- 전국 재난 탭: 시도별 위험 단계 (static/hazards.js) -->
   <aside id="hz-panel" class="hz-panel hidden" aria-label="재난 위험 시도 목록">
     <div class="hz-head">
