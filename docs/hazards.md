@@ -52,6 +52,10 @@ tests/test_hazards.py          특보 경계값 시험 (인터넷 없이)
 | `POST /api/alerts/decide` | `{id, status: approved/dismissed/draft, text}` |
 | `GET /api/heat/overview` | 예전 주소 (폭염), 호환용 |
 
+알림 승인(`POST /api/alerts/decide`)은 JSON으로만 받고, 다른 사이트에서 온 요청(Origin이 다름)은 막는다. 서버는 CORS를 열지 않는다.
+`.env`에 `ALERT_ADMIN_TOKEN`을 정하면 화면에 토큰 칸이 나오고 `X-Admin-Token` 헤더가 맞아야 승인된다.
+정하지 않으면 서버를 띄운 컴퓨터(127.0.0.1)에서만 승인할 수 있다 (`server.decide_rejection`).
+
 ## 3. 새 재난 추가하는 법 (예보로 판단하는 재난)
 
 `scripts/forecast_hazards.py` **한 파일만** 고친다. 서버·화면·알림은 자동으로 따라온다.

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -25,6 +26,7 @@ from scripts import hazard_registry
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATE_PATH = ROOT_DIR / "data" / "alerts_state.json"
 MIN_RANK = 2  # 단계 rank 2(주의·나쁨) 이상만 초안을 만든다
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 _lock = threading.Lock()
 
@@ -71,7 +73,8 @@ def decide(alert_id: str, status: str, text: str | None = None) -> dict[str, Any
     """담당자 결정: approved(승인) 또는 dismissed(보류). 승인 때 고친 문구가 있으면 함께 저장."""
     if status not in ("approved", "dismissed", "draft"):
         raise ValueError("status는 approved, dismissed, draft 중 하나여야 합니다.")
-    if alert_id.split(":", 1)[0] not in hazard_registry.keys():
+    parts = alert_id.split(":")  # build_drafts가 만든 '재난:시도:날짜:단계'
+    if len(parts) != 4 or parts[0] not in hazard_registry.keys() or not DATE_RE.fullmatch(parts[2]):
         raise ValueError("알 수 없는 알림입니다.")
     with _lock:
         state = _load_state()

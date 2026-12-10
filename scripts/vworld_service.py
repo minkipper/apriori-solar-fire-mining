@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import random
 import threading
 import time
@@ -22,8 +21,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from scripts import env_config
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
-ENV_PATH = ROOT_DIR / ".env"
 CURRENT_YEAR = 2026
 M_PER_DEG_LAT = 110968.0
 HTTP_HEADERS = {"User-Agent": "FireRiskMapVWorld/1.0"}
@@ -291,18 +291,9 @@ def fetch_live_weather(lat: float, lon: float) -> dict[str, Any]:
 
 
 def load_vworld_config() -> tuple[str, str]:
-    """환경변수 또는 .env 파일에서 브이월드 인증키와 도메인을 읽어온다."""
-    env_vals: dict[str, str] = {}
-    if ENV_PATH.exists():
-        for raw in ENV_PATH.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            env_vals[k.strip()] = v.strip()
-
-    key = os.environ.get("VWORLD_API_KEY") or env_vals.get("VWORLD_API_KEY", "")
-    domain = os.environ.get("VWORLD_DOMAIN") or env_vals.get("VWORLD_DOMAIN", "http://localhost:8000")
+    """환경변수 또는 .env 파일에서 브이월드 인증키와 도메인을 읽어온다 (scripts/env_config.py)."""
+    key = env_config.env_value("VWORLD_API_KEY")
+    domain = env_config.env_value("VWORLD_DOMAIN", "http://localhost:8000")
     return key, domain
 
 

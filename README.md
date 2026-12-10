@@ -18,6 +18,7 @@
 # Python 3.10 이상, 표준 라이브러리만 쓴다 (설치할 패키지 없음, requirements.txt 참고)
 python server.py --demo                  # 브이월드 키 없이 → http://127.0.0.1:8000
 python server.py                         # .env 에 VWORLD_API_KEY 가 있으면 전국 건물 화재 지도까지
+                                         # 다른 컴퓨터에서 알림을 승인하려면 .env 에 ALERT_ADMIN_TOKEN (.env.example)
 python -m unittest discover -s tests     # 단위·서버 API 시험 (인터넷 필요 없음, 가짜 예보)
 ```
 

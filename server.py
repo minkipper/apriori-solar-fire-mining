@@ -4,12 +4,15 @@
 
 - 정적 HTML/CSS/JS 및 GeoJSON 파일을 UTF-8과 CORS 헤더로 서빙
 - 서버 측 .env의 VWORLD_API_KEY를 안전하게 프록시하여 전국 건물(GIS건물통합정보), 장소/주소 검색, 공식 배경지도 타일 제공
+- 화면과 API는 같은 주소에서만 쓴다 (다른 사이트에 CORS를 열지 않는다). 알림 승인은 decide_rejection 규칙을 통과해야 한다
 - `--demo`: 브이월드 키 없이 저장된 조치원읍 스냅샷과 공개 배경지도로 실행 (scripts/demo_data.py)
 """
 
 from __future__ import annotations
 
 import argparse
+import hmac
+import ipaddress
 import json
 import sys
 import urllib.error
@@ -24,7 +27,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from scripts import alert_service, demo_data, hazard_registry, local_service, vworld_service  # noqa: E402
+from scripts import alert_service, demo_data, env_config, hazard_registry, local_service, vworld_service  # noqa: E402
 
 ALLOWED_WMTS_LAYERS = {
     "Base": "png",
@@ -33,6 +36,39 @@ ALLOWED_WMTS_LAYERS = {
     "Hybrid": "png",
     "Satellite": "jpeg",
 }
+
+ADMIN_TOKEN_NAME = "ALERT_ADMIN_TOKEN"  # .env 또는 환경변수. 정하면 알림 승인에 X-Admin-Token 헤더가 필요하다
+
+
+def _is_loopback(client_ip: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(client_ip)
+    except ValueError:
+        return False
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+
+
+def decide_rejection(headers: Any, client_ip: str, admin_token: str) -> tuple[int, str] | None:
+    """알림 승인 요청(POST /api/alerts/decide)을 막아야 하면 (상태 코드, 이유), 받아도 되면 None.
+
+    - 다른 사이트가 사용자의 브라우저를 빌려 승인하지 못하게 JSON 본문만 받고, Origin이 오면 이 서버 주소와 같아야 한다.
+      (JSON 요청은 브라우저가 먼저 허락을 묻는데(preflight), 이 서버는 다른 사이트를 허락하지 않는다)
+    - admin_token(ALERT_ADMIN_TOKEN)을 정했으면 X-Admin-Token 헤더가 같아야 한다.
+      정하지 않았으면 이 컴퓨터(127.0.0.1)에서 온 요청만 받는다.
+    """
+    content_type = (headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if content_type != "application/json":
+        return 415, "JSON(Content-Type: application/json)으로 보내야 합니다."
+    origin = headers.get("Origin")
+    if origin is not None and urllib.parse.urlparse(origin).netloc != (headers.get("Host") or ""):
+        return 403, "다른 사이트에서 온 요청은 받지 않습니다."
+    if admin_token:
+        sent = (headers.get("X-Admin-Token") or "").encode("utf-8")
+        if not hmac.compare_digest(sent, admin_token.encode("utf-8")):
+            return 401, "관리자 토큰이 맞지 않습니다."
+    elif not _is_loopback(client_ip):
+        return 403, f"다른 컴퓨터에서 승인하려면 서버의 .env에 {ADMIN_TOKEN_NAME}을 정하세요."
+    return None
 
 
 class JochiwonRequestHandler(SimpleHTTPRequestHandler):
@@ -51,16 +87,11 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
     }
 
     def end_headers(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        # CORS 헤더는 보내지 않는다: 화면이 같은 주소에서 API를 부르므로 필요 없고,
+        # 열어 두면 다른 사이트가 브이월드 키로 건물·검색을 부르거나 알림을 승인할 수 있다
         if not getattr(self, "_custom_cache", False):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
-
-    def do_OPTIONS(self) -> None:
-        self.send_response(204)
-        self.end_headers()
 
     def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -238,11 +269,22 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
         if urllib.parse.urlparse(self.path).path != "/api/alerts/decide":
             self.send_error(404)
             return
+        token = env_config.env_value(ADMIN_TOKEN_NAME)
+        rejected = decide_rejection(self.headers, self.client_address[0], token)
+        if rejected:
+            status, reason = rejected
+            self._send_json({"error": reason, "need_token": status == 401}, status=status)
+            return
         try:
-            length = min(int(self.headers.get("Content-Length") or 0), 20000)
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= length <= 20000:
+                raise ValueError("요청 본문이 너무 큽니다.")
             body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-            self._send_json(alert_service.decide(str(body.get("id", "")), str(body.get("status", "")), body.get("text")))
-        except (ValueError, json.JSONDecodeError) as exc:
+            if not isinstance(body, dict):
+                raise ValueError("요청 본문은 JSON 객체여야 합니다.")
+            text = body.get("text")
+            self._send_json(alert_service.decide(str(body.get("id", "")), str(body.get("status", "")), text if isinstance(text, str) else None))
+        except ValueError as exc:  # json.JSONDecodeError, UnicodeDecodeError도 ValueError
             self._send_json({"error": str(exc)}, status=400)
 
 

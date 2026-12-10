@@ -939,6 +939,8 @@ body.hazard-nation #info-card { display: none !important; }
 .alert-status { margin-left: auto; font-size: 11px; color: #475569; }
 .alert-item.status-approved { border-color: #86efac; background: #f0fdf4; }
 .alert-item.status-dismissed { opacity: 0.6; }
+.alert-token { width: 120px; font-size: 12px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 6px; }
+.alert-msg { font-size: 11px; color: #b91c1c; }
 
 /* 좁은 화면: 재난 목록을 아래쪽 시트로 (버튼 줄 바로 위, 높이는 static/hazards.js의 placePanel이 맞춤) */
 @media (max-width: 780px) {

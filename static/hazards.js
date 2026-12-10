@@ -148,17 +148,38 @@
     }
   }
 
+  // 승인·보류. 서버에 ALERT_ADMIN_TOKEN이 있으면 토큰 칸을 보여 주고, 넣은 값은 이 탭에만 기억한다 (server.py decide_rejection)
+  const TOKEN_KEY = "hzAdminToken";
+
   body.addEventListener("click", async (ev) => {
     const btn = ev.target.closest("[data-decide]");
     if (!btn) return;
     const item = btn.closest(".alert-item");
-    const resp = await fetch("/api/alerts/decide", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: item.dataset.id, status: btn.dataset.decide, text: item.querySelector("textarea").value }),
-    });
-    if (resp.ok) loadAlerts(loadSeq);
+    const tokenInput = item.querySelector(".alert-token");
+    if (tokenInput && tokenInput.value) sessionStorage.setItem(TOKEN_KEY, tokenInput.value.trim());
+    let err;
+    try {
+      const resp = await fetch("/api/alerts/decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": sessionStorage.getItem(TOKEN_KEY) || "" },
+        body: JSON.stringify({ id: item.dataset.id, status: btn.dataset.decide, text: item.querySelector("textarea").value }),
+      });
+      if (resp.ok) return loadAlerts(loadSeq);
+      err = await resp.json().catch(() => ({}));
+    } catch {
+      err = { error: "서버에 닿지 못했어요. (토큰은 영문·숫자만 쓸 수 있어요)" };
+    }
+    showDecideError(item, err);
   });
+
+  function showDecideError(item, err) {
+    const actions = item.querySelector(".alert-actions");
+    actions.querySelector(".alert-msg")?.remove();
+    if (err.need_token && !actions.querySelector(".alert-token")) {
+      actions.insertAdjacentHTML("afterbegin", `<input type="password" class="alert-token" placeholder="관리자 토큰" autocomplete="off">`);
+    }
+    actions.insertAdjacentHTML("beforeend", `<span class="alert-msg">${esc(err.error || "저장하지 못했어요.")}</span>`);
+  }
 
   async function load() {
     const seq = ++loadSeq;
