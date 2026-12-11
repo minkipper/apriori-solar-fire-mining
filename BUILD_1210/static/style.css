@@ -1171,3 +1171,58 @@ body,
     grid-template-columns: 1fr 1fr;
   }
 }
+
+.casualty-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.cas-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cas-head strong {
+  font-size: 16px;
+  color: #0f172a;
+}
+
+.cas-sub {
+  font-size: 11px;
+  color: #64748b;
+  margin-left: 5px;
+}
+
+.cas-badge {
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.cas-meta {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: #475569;
+}
+
+.cas-path {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.cas-step {
+  background: #e2e8f0;
+  color: #1e293b;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+}

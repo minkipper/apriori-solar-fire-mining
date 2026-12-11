@@ -587,6 +587,7 @@ class SimilarFireLSHIndex:
         building_name: str = "",
         fire_poi_types: list[str] | None = None,
         top_k: int = 3,
+        prefer_casualty: bool = False,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         base_items = {it for it in (*static_basket, *env_items) if it in MATCHABLE_ITEMS}
@@ -601,6 +602,17 @@ class SimilarFireLSHIndex:
             static_basket=static_basket,
         )
         ctpv, sgg, center_hints = self._parse_region(address, subdistrict, nearest_station)
+
+        # 인명피해 우선 모드: 사상자가 1명이라도 있는 화재를 대형 재산피해 없이도 후보에 포함하고 앞에 배치한다.
+        def _has_cas(rec: tuple[Any, ...]) -> bool:
+            return (rec[12] + rec[13]) > 0
+
+        def _eligible(rec: tuple[Any, ...]) -> bool:
+            return self._is_major_case(rec) or (prefer_casualty and _has_cas(rec))
+
+        def _cas_rank(rec: tuple[Any, ...]) -> tuple[int, int, int]:
+            # (사상자 있음, 사망자 수, 사상자 합)
+            return (1 if _has_cas(rec) else 0, rec[12], rec[12] + rec[13])
 
         # 1) 해당 지역(시도·시군구 및 관할 센터 힌트) 실제 과거 화재 이력 탐색
         if ctpv and sgg and (ctpv, sgg) in self.by_ctpv_sgg:
@@ -644,7 +656,7 @@ class SimilarFireLSHIndex:
             is_heavy = rec[11] >= self.p95_prop_krw or (rec[12] + rec[13]) > 0
             if is_heavy:
                 region_heavy_cnt += 1
-            if self._is_major_case(rec):
+            if _eligible(rec):
                 c_set = self.pattern_sets[rec[0]]
                 jacc = len(q_set & c_set) / (len(q_set | c_set) or 1)
                 severity_rank = (3 if rec[12] > 0 else 0) + (2 if rec[11] >= self.p95_prop_krw else 1)
@@ -657,13 +669,24 @@ class SimilarFireLSHIndex:
                 if rid in seen_reg_rids:
                     continue
                 rec = self.records[rid]
-                if purpose_match(rec) and self._is_major_case(rec):
+                if purpose_match(rec) and _eligible(rec):
                     c_set = self.pattern_sets[rec[0]]
                     jacc = len(q_set & c_set) / (len(q_set | c_set) or 1)
                     severity_rank = (3 if rec[12] > 0 else 0) + (2 if rec[11] >= self.p95_prop_krw else 1)
                     scored_regional.append((round(jacc, 4), severity_rank, rid))
 
-        scored_regional.sort(key=lambda x: (-x[0], -x[1], -self.records[x[2]][11]))
+        if prefer_casualty:
+            scored_regional.sort(
+                key=lambda x: (
+                    *(-v for v in _cas_rank(self.records[x[2]])[:1]),
+                    -x[0],
+                    -_cas_rank(self.records[x[2]])[2],
+                    -x[1],
+                    -self.records[x[2]][11],
+                )
+            )
+        else:
+            scored_regional.sort(key=lambda x: (-x[0], -x[1], -self.records[x[2]][11]))
         regional_cases = [
             self._format_record(rid, q_set, q_sig, is_same_region=True)
             for _, _, rid in scored_regional[:2]
@@ -699,24 +722,38 @@ class SimilarFireLSHIndex:
         regional_rids_set = {scored_regional[i][2] for i in range(min(2, len(scored_regional)))}
         lsh_top_cases: list[dict[str, Any]] = []
         seen_signatures: set[tuple[str, str, str]] = set()
-        def _collect_lsh_cases(pid_iterable: Any) -> None:
+        def _collect_lsh_cases(pid_iterable: Any, require_casualty: bool = False) -> None:
             for jacc, pid in pid_iterable:
+                if len(lsh_top_cases) >= top_k:
+                    break
                 major_rids = [
                     rid
                     for rid in self.pattern_records[pid]
-                    if purpose_match(self.records[rid]) and self._is_major_case(self.records[rid])
+                    if purpose_match(self.records[rid])
+                    and _eligible(self.records[rid])
+                    and (not require_casualty or _has_cas(self.records[rid]))
                 ]
                 if not major_rids:
                     continue
-                best_rid = max(
-                    major_rids,
-                    key=lambda rid: (
-                        1 if self.records[rid][12] > 0 else 0,
-                        1 if self.records[rid][11] >= self.p95_prop_krw else 0,
-                        1 if (ctpv and self.records[rid][2] == ctpv) else 0,
-                        min(self.records[rid][11], 5_000_000),
-                    ),
-                )
+                if prefer_casualty:
+                    best_rid = max(
+                        major_rids,
+                        key=lambda rid: (
+                            *_cas_rank(self.records[rid]),
+                            1 if (ctpv and self.records[rid][2] == ctpv) else 0,
+                            min(self.records[rid][11], 5_000_000),
+                        ),
+                    )
+                else:
+                    best_rid = max(
+                        major_rids,
+                        key=lambda rid: (
+                            1 if self.records[rid][12] > 0 else 0,
+                            1 if self.records[rid][11] >= self.p95_prop_krw else 0,
+                            1 if (ctpv and self.records[rid][2] == ctpv) else 0,
+                            min(self.records[rid][11], 5_000_000),
+                        ),
+                    )
                 if best_rid in regional_rids_set:
                     continue
                 rec = self.records[best_rid]
@@ -729,15 +766,32 @@ class SimilarFireLSHIndex:
                 if len(lsh_top_cases) >= top_k:
                     break
 
-        _collect_lsh_cases(scored_patterns)
-        if len(lsh_top_cases) < top_k and not used_fallback:
-            remaining = [
-                (len(q_set & self.pattern_sets[pid]) / (len(q_set | self.pattern_sets[pid]) or 1), pid)
-                for pid in range(len(self.pattern_sets))
-                if pid not in candidate_pids
-            ]
-            remaining.sort(key=lambda x: -x[0])
-            _collect_lsh_cases(remaining)
+        remaining_sorted: list[tuple[float, int]] | None = None
+
+        def _remaining() -> list[tuple[float, int]]:
+            nonlocal remaining_sorted
+            if remaining_sorted is None:
+                remaining_sorted = [
+                    (len(q_set & self.pattern_sets[pid]) / (len(q_set | self.pattern_sets[pid]) or 1), pid)
+                    for pid in range(len(self.pattern_sets))
+                    if pid not in candidate_pids
+                ]
+                remaining_sorted.sort(key=lambda x: -x[0])
+            return remaining_sorted
+
+        if prefer_casualty:
+            # 인명피해 있는 사례를 먼저 (LSH 후보 → 전체), 그래도 부족하면 일반 대형 사례로 보충
+            _collect_lsh_cases(scored_patterns, require_casualty=True)
+            if len(lsh_top_cases) < top_k and not used_fallback:
+                _collect_lsh_cases(_remaining(), require_casualty=True)
+            if len(lsh_top_cases) < top_k:
+                _collect_lsh_cases(scored_patterns)
+            if len(lsh_top_cases) < top_k and not used_fallback:
+                _collect_lsh_cases(_remaining())
+        else:
+            _collect_lsh_cases(scored_patterns)
+            if len(lsh_top_cases) < top_k and not used_fallback:
+                _collect_lsh_cases(_remaining())
 
         total_fires = len(self.records)
         reduction_pct = round((1.0 - candidate_fire_count / max(1, total_fires)) * 100.0, 2)
@@ -745,6 +799,7 @@ class SimilarFireLSHIndex:
 
         return {
             "purpose_label": purpose_label,
+            "prefer_casualty": prefer_casualty,
             "regional": {
                 "region_label": region_label,
                 "purpose_label": purpose_label,

@@ -83,6 +83,7 @@
 
   <!-- 우상단 미니 컨트롤 -->
   <div class="floating-controls">
+    <button id="btn-toggle-risk-mode" class="icon-pill" type="button" title="지도 색상 기준 전환 (재산피해 PCY / 인명피해 결정 트리)">🔥 재산피해</button>
     <button id="btn-open-pcy-modal" class="icon-pill pcy-pill" type="button">🧬 분석 리포트</button>
     <button id="btn-toggle-stations" class="icon-pill active" type="button" title="소방거점 표시 전환">🚒 소방서</button>
   </div>
@@ -116,6 +117,13 @@
     </div>
 
     <div id="ic-score-detail" class="score-detail-panel hidden"></div>
+
+    <div id="ic-casualty-section" class="ic-section hidden">
+      <h3>🚑 인명피해 위험 (결정 트리)</h3>
+      <div id="ic-casualty-box" class="casualty-box">
+        <p class="muted-note">인명피해 결정 트리 데이터를 불러오는 중...</p>
+      </div>
+    </div>
 
     <div id="ic-poi-section" class="ic-section hidden">
       <h3>입점 화기 취급 업소</h3>

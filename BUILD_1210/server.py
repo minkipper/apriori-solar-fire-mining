@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import sys
 import threading
@@ -200,6 +201,44 @@ ALLOWED_WMTS_LAYERS = {
     "Satellite": "jpeg",
 }
 
+# 브라우저에 내보내는 정적 파일 허용 목록(Allowlist).
+# 이 목록 밖의 파일(.env, .git, 원본 CSV, 파이썬 소스 등)과 폴더 목록은 404로 차단한다.
+PUBLIC_FILES = {
+    "/",
+    "/index.html",
+    "/index_bonferroni.html",
+    "/index_lsh.html",
+    "/map.html",
+}
+PUBLIC_DATA = {
+    "/data/jochiwon_buildings.geojson",
+    "/data/jochiwon_infra.geojson",
+    "/data/jochiwon_pcy_rules.json",
+    "/data/jochiwon_pcy_bonferroni_rules.json",
+    "/data/casualty_tree.json",
+}
+PUBLIC_DIRS = {"/static/": (".js", ".css")}
+
+
+def is_public_path(url_path: str) -> bool:
+    """요청 경로가 공개 허용 목록에 있으면 True. '..'·역슬래시·숨김 파일은 차단한다."""
+    path = urllib.parse.unquote(url_path)
+    if "\\" in path or "\x00" in path or posixpath.normpath(path) != path:
+        return False
+    if path in PUBLIC_FILES or path in PUBLIC_DATA:
+        return True
+    for prefix, extensions in PUBLIC_DIRS.items():
+        name = path[len(prefix):]
+        if (
+            path.startswith(prefix)
+            and name
+            and "/" not in name
+            and not name.startswith(".")
+            and name.endswith(extensions)
+        ):
+            return True
+    return False
+
 
 class JochiwonRequestHandler(SimpleHTTPRequestHandler):
     """GeoJSON MIME 타입, UTF-8 인코딩 및 브이월드 백엔드 프록시 엔드포인트를 지원하는 핸들러."""
@@ -224,6 +263,17 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         self.send_response(204)
         self.end_headers()
+
+    def send_head(self):  # type: ignore[override]
+        # 정적 파일(do_GET / do_HEAD)은 허용 목록에 없으면 404 반환
+        if not is_public_path(urllib.parse.urlparse(self.path).path):
+            self.send_error(404, "Not Found")
+            return None
+        return super().send_head()
+
+    def list_directory(self, path):  # type: ignore[override]
+        self.send_error(404, "Not Found")  # 폴더 목록 노출 차단
+        return None
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -269,6 +319,7 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                     building_name=str(payload.get("building_name") or ""),
                     fire_poi_types=payload.get("fire_poi_types") or [],
                     top_k=int(payload.get("top_k") or 3),
+                    prefer_casualty=bool(payload.get("prefer_casualty")),
                 )
                 self._send_json(result)
             except Exception as exc:
