@@ -1380,6 +1380,7 @@ def fuse_and_score_vworld_features(
                     break
             except ValueError:
                 pass
+        has_real_floors = floors != 0
         if floors == 0:
             floors = 12 if (usage == "공동주택" and footprint_m2 >= 500) else (3 if usage in {"교육연구시설", "업무/공공시설"} else rng.choice([1, 2]))
 
@@ -1533,6 +1534,10 @@ def fuse_and_score_vworld_features(
                 "built_year": built_year if has_real_year else None,
                 "age": (CURRENT_YEAR - built_year) if has_real_year else None,
                 "has_real_year": has_real_year,
+                # 아래 값이 False면 화면 값은 용도·층수·지역으로 정한 추정값(결정적 난수 포함)이다
+                "has_real_usage": has_real_usage,
+                "has_real_struct": has_real_struct,
+                "has_real_floors": has_real_floors,
                 "floors": floors,
                 "footprint_area_m2": footprint_m2,
                 "total_area_m2": total_area_m2,

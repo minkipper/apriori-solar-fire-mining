@@ -383,6 +383,54 @@ body,
 }
 
 /* 하단 줌 안내 */
+.map-legend {
+  position: fixed;
+  left: 14px;
+  bottom: 24px;
+  z-index: 900;
+  background: rgba(255, 255, 255, 0.95);
+  border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #0f172a;
+  max-width: 230px;
+}
+.map-legend h4 {
+  margin: 0 0 4px;
+  font-size: 12px;
+}
+.map-legend .lg-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.map-legend .lg-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid rgba(15, 23, 42, 0.25);
+  flex: none;
+}
+.map-legend .lg-note {
+  margin-top: 4px;
+  color: #475569;
+  font-size: 11px;
+}
+.ic-summary {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #0f172a;
+  background: #f1f5f9;
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+.ic-summary:empty {
+  display: none;
+}
+
 .zoom-hint {
   position: fixed;
   bottom: 18px;
@@ -1162,6 +1210,15 @@ body,
 }
 
 @media (max-width: 780px) {
+  .map-legend {
+    font-size: 11px;
+    padding: 6px 8px;
+    bottom: 12px;
+    max-width: 180px;
+  }
+  .map-legend .lg-note {
+    display: none;
+  }
   .floating-controls {
     top: auto;
     bottom: 14px;

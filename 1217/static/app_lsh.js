@@ -87,6 +87,8 @@
     icGrade: document.getElementById("ic-grade"),
     icName: document.getElementById("ic-name"),
     icAddr: document.getElementById("ic-addr"),
+    icSummary: document.getElementById("ic-summary"),
+    mapLegend: document.getElementById("map-legend"),
     icScoreBox: document.getElementById("ic-score-box"),
     icScore: document.getElementById("ic-score"),
     btnToggleScoreDetail: document.getElementById("btn-toggle-score-detail"),
@@ -683,6 +685,7 @@
     el.icGrade.style.color = casMode && casLvCard.min < 1.0 ? "#3b0764" : "";
     el.icName.textContent = p.name || "건물";
     el.icAddr.textContent = p.address || "-";
+    if (el.icSummary) el.icSummary.textContent = buildPlainSummary(p, evaluateBuilding(p), casForCard, casMode);
     el.icScore.textContent = `${cardScore}`;
     el.icScore.style.color = scoreStrokeColor;
     el.icScoreBox.style.borderColor = scoreStrokeColor;
@@ -735,7 +738,7 @@
             입점 화기업소: <strong>${scorePoi}점</strong><span class="sd-max">/12</span>
           </div>
           <div class="sd-sub">
-            ${p.built_year ? `준공 ${p.age}년 경과` : "준공연도 미기재"} · ${escapeHtml(p.structure || "-")} · 외곽선 20m 내 ${p.neighbor_count_30m ?? 0}동 · 화기업소 ${p.fire_poi_count ?? 0}곳
+            ${p.built_year ? `준공 ${p.age}년 경과` : "준공연도 미기재"} · ${escapeHtml(p.structure || "-")}${p.has_real_struct === false ? " (추정)" : ""} · 외곽선 20m 내 ${p.neighbor_count_30m ?? 0}동 · 화기업소 ${p.fire_poi_count ?? 0}곳
           </div>
         </div>
         <div class="sd-block">
@@ -838,12 +841,16 @@
     fetchSimilarFireCases(p);
     syncAiChecklistPanel(p);
 
+    // 건축물대장·브이월드에 값이 없어 용도·층수·지역으로 정한 값은 '추정'으로 표시한다
+    const est = (flag) => (flag === false ? " (추정)" : "");
+    const roofEst = p.roof_type && p.has_real_roof === false ? " (추정)" : "";
     const rows = [
-      ["주용도", p.usage || "-"],
-      ["주구조", p.structure || "-"],
-      ["지붕구조", p.roof_type || "-"],
+      ["주용도", (p.usage || "-") + est(p.has_real_usage)],
+      ["주구조", (p.structure || "-") + est(p.has_real_struct)],
+      ["지붕구조", (p.roof_type || "-") + roofEst],
       ["준공연도", p.built_year ? `${p.built_year}년 (${p.age}년)` : "미기재"],
-      ["지상층수", p.floors ? `${p.floors}층` : "-"],
+      ["지상층수", p.floors ? `${p.floors}층${est(p.has_real_floors)}` : "-"],
+      ["스프링클러", p.sprinkler_status || "-"],
       ["바닥 / 연면적", `${Math.round(p.footprint_area_m2 || 0).toLocaleString()}㎡ / ${Math.round(p.total_area_m2 || 0).toLocaleString()}㎡`],
       ["화기 취급 업소", p.fire_poi_count > 0 ? `${p.fire_poi_count}곳 (${(p.fire_poi_types || []).join(", ")})` : "확인된 업소 없음"],
       ["최근접 소방서", p.nearest_fire_station ? `${p.nearest_fire_station} (${formatDist(p.dist_fire_station_m)})` : "-"],
@@ -902,6 +909,61 @@
         });
       },
     }).addTo(buildingGroup);
+  }
+
+  // ───── 범례: 지금 색상 모드에서 각 색이 무슨 뜻인지 ─────
+  const GRADE_RANGES = {
+    "위험(A)": "75점 이상",
+    "경고(B)": "60-74점",
+    "주의(C)": "45-59점",
+    "보통(D)": "30-44점",
+    "안전(E)": "30점 미만",
+  };
+
+  function renderLegend() {
+    if (!el.mapLegend) return;
+    const cas = state.riskMode === "casualty";
+    const rows = cas
+      ? CAS_LEVELS.map((lv, i) => {
+          const upper = i === 0 ? "" : `-${CAS_LEVELS[i - 1].min.toFixed(1)}`;
+          const range =
+            i === 0
+              ? `평균의 ${lv.min.toFixed(1)}배 이상`
+              : lv.min === 0
+                ? `평균의 ${CAS_LEVELS[i - 1].min.toFixed(1)}배 미만`
+                : `평균의 ${lv.min.toFixed(1)}${upper}배`;
+          return [lv.color, lv.label, range];
+        })
+      : Object.keys(GRADE_COLORS).map((g) => [GRADE_COLORS[g], g, GRADE_RANGES[g]]);
+    const title = cas ? "🚑 인명피해 위험 (불이 났을 때)" : "🔥 재산피해 종합 위험 (0-100점)";
+    const note = cas
+      ? "같은 조건의 과거 화재에서 사상자가 나온 비율 ÷ 전체 평균 5.5%"
+      : "불이 났을 때 대형 피해로 번질 가능성. 화재 발생 확률이 아닙니다";
+    el.mapLegend.innerHTML =
+      `<h4>${title}</h4>` +
+      rows
+        .map(
+          ([color, label, range]) =>
+            `<div class="lg-row"><span class="lg-swatch" style="background:${color}"></span><strong>${escapeHtml(label)}</strong>&nbsp;${escapeHtml(range)}</div>`
+        )
+        .join("") +
+      `<div class="lg-note">${note}</div>`;
+  }
+
+  // ───── 카드 맨 위 한 줄 요약 (분석 용어 없이) ─────
+  function buildPlainSummary(p, ev, cas, casMode) {
+    if (casMode && cas) {
+      const lift = Number(cas.lift || 0);
+      const lv = lift >= 1.5 ? "높은" : lift >= 1.0 ? "평균 정도인" : "낮은";
+      return `이런 조건의 건물에서 불이 나면 사람이 다칠 가능성이 평균의 ${lift.toFixed(1)}배로, ${lv} 편입니다.`;
+    }
+    const grade = ev.dynamicGrade.replace(/\(.\)/, "");
+    if (!ev.matchedRules.length) {
+      return `종합 위험 '${grade}'. 지금 조건에서 대형 피해로 이어진 과거 패턴은 걸리지 않았습니다.`;
+    }
+    const top = ev.matchedRules[0];
+    const plain = top.items.map((it) => it.split(":").pop().replace(/\(.*\)/, "")).join(" + ");
+    return `종합 위험 '${grade}'. 과거 화재에서 '${plain}' 조건은 대형 피해가 평균의 ${ruleLift(top).toFixed(1)}배였습니다.`;
   }
 
   function restyleAll() {
@@ -1289,6 +1351,7 @@
         const isCas = state.riskMode === "casualty";
         el.btnToggleRiskMode.textContent = isCas ? "🚑 인명피해" : "🔥 재산피해";
         el.btnToggleRiskMode.classList.toggle("active", isCas);
+        renderLegend();
         restyleAll();
       });
     }
@@ -1309,6 +1372,7 @@
 
   async function init() {
     bindEvents();
+    renderLegend();
     updateEnvUiSync();
     await Promise.all([
       (async () => {
