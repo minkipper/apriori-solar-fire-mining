@@ -163,7 +163,7 @@ def _format_damage_krw(thousand_krw: int) -> str:
     man = thousand_krw / 10.0  # 만원 단위
     if man >= 10000:
         eok = man / 10000.0
-        return f"{eok:.1f}억원 ({thousand_krw:,}천원)"
+        return f"{eok:.1f}억원"
     return f"{round(man):,}만원"
 
 

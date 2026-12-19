@@ -67,6 +67,7 @@ python fire_pipeline.py --data data/소방청_화재현황_2020_2025.csv.gz
 ├── server_lsh.py                             # 최종 웹 앱 실행기 (LSH 워밍업 + /index_lsh.html)
 ├── server.py                                 # HTTP 서버, 브이월드·기상·LSH 프록시, Solar AI 연동
 ├── index_lsh.html                            # 풀스크린 지도 웹 UI
+├── report_lsh.html                           # 새 창 상세 결합 분석 리포트 페이지
 ├── static/
 │   ├── app_lsh.js                            # 지도 렌더링, 재산/인명 모델 계산, 시뮬레이터
 │   └── style.css                             # UI 스타일시트
