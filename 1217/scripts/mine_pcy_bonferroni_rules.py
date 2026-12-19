@@ -28,6 +28,7 @@ from scripts.mine_pcy_rules import (  # noqa: E402
     col,
     is_valid_composite_rule,
     iter_nfds_rows,
+    parse_dt,
     pcy,
     resolve_nfds_path,
     to_float,
@@ -35,6 +36,23 @@ from scripts.mine_pcy_rules import (  # noqa: E402
 
 RULES_BONF_OUT = DATA_DIR / "jochiwon_pcy_bonferroni_rules.json"
 UNFILTERED_RULES_PATH = DATA_DIR / "jochiwon_pcy_rules.json"
+
+# 연면적 구간 (인명피해 결정 트리 전용 품목, PCY 규칙에는 쓰지 않는다). app_lsh.js floorAreaItem()과 같은 경계
+FLOOR_AREA_BANDS = (
+    (100.0, "연면적:100㎡미만"),
+    (330.0, "연면적:100-330㎡"),
+    (1000.0, "연면적:330-1000㎡"),
+)
+FLOOR_AREA_TOP = "연면적:1000㎡이상"
+
+
+def floor_area_item(gfa: float | None) -> str | None:
+    if gfa is None or gfa <= 0:
+        return None
+    for upper, label in FLOOR_AREA_BANDS:
+        if gfa < upper:
+            return label
+    return FLOOR_AREA_TOP
 
 
 def log_comb(n: int, k: int) -> float:
@@ -77,19 +95,19 @@ def _build_reject_reason(tot: int, p_val: float, bonf_alpha: float) -> str:
     return f"본페로니 보정 기준 미달 (p={p_val:.4f} >= {bonf_alpha:.6f})"
 
 
-def mine_bonferroni_rules(alpha: float = 0.05) -> None:
-    """PCY (k=2) 후보 쌍을 추출한 뒤 본페로니 보정 피셔 정확검정으로 검증된 규칙만 저장한다."""
-    nfds_path = resolve_nfds_path()
-    print(f"[1/4] 소방청 데이터 로딩 중: {nfds_path}")
+def load_building_records(nfds_path: Path) -> tuple[list[tuple[int | None, float]], list[dict[str, Any]]]:
+    """전체 화재의 (연도, 재산피해)와 건축물 화재 장바구니 레코드를 읽는다.
 
-    all_props: list[float] = []
+    연도는 시간 분할 검증(validate_scores.py)용, area_item은 인명피해 결정 트리용이다.
+    """
+    all_props: list[tuple[int | None, float]] = []
     building_records: list[dict[str, Any]] = []
-    n_total_fires = 0
 
     for row in iter_nfds_rows(nfds_path):
-        n_total_fires += 1
         prop_val = to_float(col(row, "PRPT_DAM_AMT", "재산피해소계(천원)")) or 0.0
-        all_props.append(prop_val)
+        dt = parse_dt(col(row, "RCPT_DT", "접수일시"))
+        year = dt.year if dt else None
+        all_props.append((year, prop_val))
 
         place_l = col(row, "FCLT_PLC_LCLSF_NM", "장소대분류")
         place_m = col(row, "FCLT_PLC_MCLSF_NM", "장소중분류")
@@ -110,19 +128,37 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
                 "cas": cas_val,
                 "cause": "" if cause in SKIP_VALUES else cause,
                 "spread": "" if spread in SKIP_VALUES else spread,
+                "year": year,
+                "area_item": floor_area_item(to_float(col(row, "BLDG_GFA", "연면적(㎡)"))),
+                "hum": to_float(col(row, "HR_UNIT_HUM", "습도")),
+                "wind": to_float(col(row, "HR_UNIT_WSPD_INFO", "풍속")),
             }
         )
+    return all_props, building_records
 
-    all_props.sort()
-    p95_prop = all_props[int(len(all_props) * 0.95)] if all_props else 0.0
+
+def p95_threshold(props: list[float]) -> float:
+    """대형 재산피해 기준: 전체 화재(건축물 외 포함) 재산피해의 95백분위수."""
+    ordered = sorted(props)
+    return ordered[int(len(ordered) * 0.95)] if ordered else 0.0
+
+
+def derive_bonferroni_rules(
+    building_records: list[dict[str, Any]],
+    p95_prop: float,
+    alpha: float = 0.05,
+    verbose: bool = True,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """PCY (k=2) 후보 쌍 → 본페로니 보정 피셔 정확검정 → 용도별 균형 선택. (규칙, 통계)를 돌려준다."""
+    log = print if verbose else (lambda *a, **k: None)
     n_building = len(building_records)
     flags_prop = [r["prop"] >= p95_prop and p95_prop > 0 for r in building_records]
     flags_cas = [r["cas"] > 0 for r in building_records]
     n_heavy_prop = sum(flags_prop)
     n_heavy_cas = sum(flags_cas)
 
-    print(
-        f"      전체 {n_total_fires:,}건 중 건축물 화재 {n_building:,}건 "
+    log(
+        f"      건축물 화재 {n_building:,}건 "
         f"(대형 재산피해 >= {p95_prop:,.0f}천원: {n_heavy_prop:,}건, 인명피해: {n_heavy_cas:,}건)"
     )
 
@@ -135,16 +171,16 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
         for r in building_records
     ]
 
-    print("[2/4] PCY 단독 알고리즘 (k=2) 실행 ...")
+    log("[2/4] PCY 단독 알고리즘 (k=2) 실행 ...")
     bench_min_count = max(2, int(n_building * 0.01))
     _, stats_p = pcy(encoded_baskets, bench_min_count, n_buckets=32_771)
-    print(
+    log(
         f"      L1={stats_p['l1_frequent_items']}개 -> 전체 쌍 {stats_p['naive_c2_pairs']:,} vs "
         f"PCY 비트맵 후 C2={stats_p['c2_candidates']:,} "
         f"(절감 {stats_p['c2_reduction']:.1%}), L2={stats_p['l2_frequent_pairs']:,}쌍"
     )
 
-    print("[3/4] PCY k=2 후보 수집 및 본페로니(Bonferroni) 유의성 검증 ...")
+    log("[3/4] PCY k=2 후보 수집 및 본페로니(Bonferroni) 유의성 검증 ...")
     candidate_itemsets: set[tuple[int, ...]] = set()
     heavy_prop_baskets = [b for b, f in zip(encoded_baskets, flags_prop) if f]
     heavy_cas_baskets = [b for b, f in zip(encoded_baskets, flags_cas) if f]
@@ -326,6 +362,47 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
         key=lambda r: (-r["max_ratio"], -max(r["count_prop"], r["count_cas"])),
     )
 
+    info = {
+        "n_building": n_building,
+        "n_heavy_prop": n_heavy_prop,
+        "n_heavy_cas": n_heavy_cas,
+        "vocab_size": len(vocab),
+        "bench_min_count": bench_min_count,
+        "stats_p": stats_p,
+        "m_candidates": m_candidates,
+        "bonferroni_alpha": bonferroni_alpha,
+        "bonferroni_strict_2target": bonferroni_strict_2target,
+        "raw_lift_passed": raw_lift_passed,
+        "bonferroni_passed_pool": bonferroni_passed_pool,
+        "bonferroni_strict_passed_pool": bonferroni_strict_passed_pool,
+        "rejected_pool": rejected_pool,
+    }
+    return final_rules, info
+
+
+def mine_bonferroni_rules(alpha: float = 0.05) -> None:
+    """PCY (k=2) 후보 쌍을 추출한 뒤 본페로니 보정 피셔 정확검정으로 검증된 규칙만 저장한다."""
+    nfds_path = resolve_nfds_path()
+    print(f"[1/4] 소방청 데이터 로딩 중: {nfds_path}")
+    all_props, building_records = load_building_records(nfds_path)
+    n_total_fires = len(all_props)
+    p95_prop = p95_threshold([p for _, p in all_props])
+    print(f"      전체 화재 {n_total_fires:,}건")
+    final_rules, info = derive_bonferroni_rules(building_records, p95_prop, alpha)
+    n_building = info["n_building"]
+    n_heavy_prop = info["n_heavy_prop"]
+    n_heavy_cas = info["n_heavy_cas"]
+    bench_min_count = info["bench_min_count"]
+    stats_p = info["stats_p"]
+    m_candidates = info["m_candidates"]
+    bonferroni_alpha = info["bonferroni_alpha"]
+    bonferroni_strict_2target = info["bonferroni_strict_2target"]
+    raw_lift_passed = info["raw_lift_passed"]
+    bonferroni_passed_pool = info["bonferroni_passed_pool"]
+    bonferroni_strict_passed_pool = info["bonferroni_strict_passed_pool"]
+    rejected_pool = info["rejected_pool"]
+    vocab_size = info["vocab_size"]
+
     # 기존 무검정 규칙(jochiwon_pcy_rules.json) 중 본페로니에서 탈락한 규칙 집계 (읽기 전용 비교)
     prev_selected_count = 0
     rejected_from_unfiltered: list[dict[str, Any]] = []
@@ -339,6 +416,11 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
             if key in rejected_lookup:
                 rejected_from_unfiltered.append(rejected_lookup[key])
         rejected_from_unfiltered.sort(key=lambda r: (-r["max_ratio"], -r["p_value"]))
+    elif RULES_BONF_OUT.exists():
+        # 1217 폴더에는 기존 무검정 규칙 파일이 없다. 다시 돌려도 지난 비교 결과(137개 중 14개 기각)를 지우지 않게 이어 쓴다.
+        old_bonf = json.loads(RULES_BONF_OUT.read_text(encoding="utf-8")).get("metadata", {}).get("bonferroni", {})
+        prev_selected_count = int(old_bonf.get("prev_selected_count", 0))
+        rejected_from_unfiltered = list(old_bonf.get("rejected_from_unfiltered_rules", []))
 
     print(
         f"      유효 후보 M={m_candidates}쌍 | Lift>=1.15={raw_lift_passed}쌍 -> "
@@ -356,7 +438,8 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
             "p95_property_damage_krw": round(p95_prop),
             "n_heavy_property": n_heavy_prop,
             "n_casualty": n_heavy_cas,
-            "vocab_size": len(vocab),
+            "vocab_size": vocab_size,
+            "lift_note": "lift_* = P(피해|조건 쌍) / P(피해) (향상도). ratio_* = (피해 화재 안 비율) / (나머지 화재 안 비율), 후보 선별(1.15 이상)에만 사용.",
             "benchmark": {
                 "min_support": 0.01,
                 "min_count": bench_min_count,
