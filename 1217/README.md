@@ -77,7 +77,7 @@ python scripts/validate_scores.py   # 약 30초, data/validation_report.json과 
 python scripts/mine_pcy_bonferroni_rules.py
 
 # 2) A-Priori vs PCY 벤치마크 파이프라인 실행 (소방청 2020-2025 데이터)
-python fire_pipeline.py --data data/소방청_화재현황_2020_2025.csv.gz
+python fire_pipeline.py --csv data/소방청_화재현황_2020_2025.csv.gz
 ```
 
 ---
