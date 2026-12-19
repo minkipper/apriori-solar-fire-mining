@@ -227,6 +227,11 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
         ratio_cas = sup_c / sup_rc
 
         max_ratio = max(ratio_prop, ratio_cas)
+        # 향상도(Lift) = 신뢰도 / 기본 비율 = P(대형피해 | 조건 쌍) / P(대형피해).
+        # ratio_*는 (대형피해 화재 안 비율) / (나머지 화재 안 비율)로 향상도와 다른 값이다.
+        # 후보 선별(1.15 이상)은 기존대로 ratio로 하고, 화면 표시와 점수는 향상도를 쓴다.
+        lift_prop = (cp / tot) / (n_heavy_prop / n_building)
+        lift_cas = (cc / tot) / (n_heavy_cas / n_building)
         if max_ratio < 1.15:
             continue
 
@@ -286,6 +291,9 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
                 "sup_cas": round(sup_c, 4),
                 "ratio_cas": round(ratio_cas, 2),
                 "max_ratio": round(max_ratio, 2),
+                "lift_prop": round(lift_prop, 2),
+                "lift_cas": round(lift_cas, 2),
+                "max_lift": round(max(lift_prop, lift_cas), 2),
                 "primary_target": primary_target,
                 "top_cause": top_cause_str,
                 "top_spread": top_spread_str,
