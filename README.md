@@ -4,6 +4,26 @@
 
 ---
 
+## 📌 지금 상태 (2026-12-19)
+
+> 아래 국문·영문 설명은 11월 초에 세운 **기획서**입니다. 실제로 만든 것과 다른 부분이 있어 여기에 먼저 정리합니다.
+
+- **실행되는 최종본:** [`1217/`](1217/README.md) (`python server_lsh.py`). `1208/`, `1211_build/`는 그 전 단계 스냅샷입니다.
+- **점수 검증:** 2020-2023 → 2024-2025 시간 분할 검증과 단순 기준 비교는 `1217/docs/validation.md`.
+- **주차 보고서:** [`week10`](week10/README.md) · [`week11`](week11/README.md) · [`week12`](week12/README.md) · [`week13`](week13/README.md)
+
+| 기획서 항목 | 상태 |
+| --- | --- |
+| A-Priori · PCY 직접 구현과 비교 | ✅ `1217/fire_apriori.py`, `fire_pcy.py`, `fire_pipeline.py` |
+| 본페로니 기준선 | ✅ 단측 피셔 정확검정 + 본페로니 보정 (`1217/scripts/mine_pcy_bonferroni_rules.py`, 규칙 125개) |
+| SON 알고리즘 | ❌ 구현하지 않음. 건축물 화재 15만 건, 품목 37개라 메모리 한 번에 들어감 |
+| Solar 앞단: 사고 경위 텍스트에서 위험 태그 추출 | ❌ 소방청 공개 데이터에 서술형 경위 텍스트가 없어 진행하지 않음 |
+| Solar 뒷단: 규칙 감사 | 🔸 CLI(`fire_pipeline.py`)에서 상위 규칙 감사. 지도의 '핵심/주의 패턴' 표시는 향상도 기준 규칙 |
+| Solar 체크리스트 | ✅ 지도에서 건물 클릭 시 생성 (`UPSTAGE_API_KEY` 필요) |
+| 기획 외 추가 | 브이월드 전국 건물 지도, 인명피해 결정 트리(CART), MinHash·LSH 유사 화재 검색 |
+
+---
+
 ## 🇰🇷 국문 프로젝트 설명 (Korean Version)
 
 ### 1. 해결할 문제 (Problem to Solve)
