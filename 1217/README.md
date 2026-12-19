@@ -61,6 +61,8 @@ python fire_pipeline.py --data data/소방청_화재현황_2020_2025.csv.gz
 ```text
 1217/
 ├── README.md                                 # 최종 통합본 실행 및 재현 가이드
+├── METHOD_EVALUATION_REPORT.md               # 효율성 · 시계열 정확도 종합 평가 리포트
+├── FireRiskMap.exe                           # Windows 단일 실행 파일 (Python 미설치 환경용)
 ├── .env.example                              # API 키 설정 템플릿 (.env로 복사해 사용)
 ├── server_lsh.py                             # 최종 웹 앱 실행기 (LSH 워밍업 + /index_lsh.html)
 ├── server.py                                 # HTTP 서버, 브이월드·기상·LSH 프록시, Solar AI 연동
