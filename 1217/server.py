@@ -72,7 +72,7 @@ def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
     for i, r in enumerate(rules[:3], 1):
         items_str = " + ".join(r.get("items") or [])
         rules_lines.append(
-            f"{i}) [{items_str}] -> {r.get('primary_target', '위험')} {r.get('max_ratio', 1.0)}배 "
+            f"{i}) [{items_str}] -> {r.get('primary_target', '위험')} 평균의 {r.get('max_lift', r.get('max_ratio', 1.0))}배(향상도) "
             f"(발화: {r.get('top_cause', '미상')}, 확산: {r.get('top_spread', '미상')})"
         )
     rules_text = "\n".join(rules_lines) if rules_lines else "발동된 고위험 PCY 규칙 없음"

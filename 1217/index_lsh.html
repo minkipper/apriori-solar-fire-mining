@@ -88,6 +88,9 @@
     <button id="btn-toggle-stations" class="icon-pill active" type="button" title="소방거점 표시 전환">🚒 소방서</button>
   </div>
 
+  <!-- 왼쪽 아래 범례: 지금 색상 모드의 색 뜻 -->
+  <div id="map-legend" class="map-legend" aria-label="지도 색 범례"></div>
+
   <!-- 하단 줌 안내 배지 -->
   <div id="zoom-hint" class="zoom-hint hidden">
     지도를 확대하면 화재 위험도를 볼 수 있습니다.
@@ -103,6 +106,7 @@
         </div>
         <h2 id="ic-name">건물명</h2>
         <p id="ic-addr" class="ic-addr">-</p>
+        <p id="ic-summary" class="ic-summary"></p>
       </div>
       <div class="info-head-right">
         <div class="ic-score-col">

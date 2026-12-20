@@ -558,7 +558,7 @@
             <tr>
               <th>#</th>
               <th>k=2 복합 조건 쌍</th>
-              <th>주요 타깃 · 배수</th>
+              <th>주요 타깃 · 향상도 (평균의 몇 배)</th>
               <th>대형재산 / 인명 (전체건수)</th>
               <th>유의확률 (p-value)</th>
               <th>주요 발화요인 · 확산물</th>
@@ -583,7 +583,7 @@
           <thead>
             <tr>
               <th>기각된 조건 쌍</th>
-              <th>기존 배수 (Lift)</th>
+              <th>비율 배수 (대형피해 안 비율 ÷ 나머지 안 비율)</th>
               <th>발생 건수 (대형 / 전체)</th>
               <th>p-value</th>
               <th>기각 사유</th>
@@ -625,6 +625,12 @@
         return "< 1e-4";
       }
 
+      // 향상도(Lift) = 이 조건일 때 피해 비율 ÷ 전체 건축물 화재의 피해 비율.
+      // 예전 규칙 파일에는 lift_* 가 없어서 비율 배수(ratio_*)로 대신한다.
+      const liftP = (r) => Number(r.lift_prop ?? r.ratio_prop ?? 0);
+      const liftC = (r) => Number(r.lift_cas ?? r.ratio_cas ?? 0);
+      const liftMax = (r) => Number(r.max_lift ?? r.max_ratio ?? 0);
+
       function renderRulesTable() {
         const tbody = document.getElementById("rules-tbody");
         const q = searchQuery.trim().toLowerCase();
@@ -632,14 +638,14 @@
 
         if (currentFilter === "prop") {
           list = list
-            .filter((r) => r.primary_target === "대형 재산피해" || Number(r.ratio_prop || 0) >= 1.15)
-            .sort((a, b) => Number(b.ratio_prop || 0) - Number(a.ratio_prop || 0));
+            .filter((r) => r.primary_target === "대형 재산피해" || liftP(r) >= 1.15)
+            .sort((a, b) => liftP(b) - liftP(a));
         } else if (currentFilter === "cas") {
           list = list
-            .filter((r) => r.primary_target === "인명피해" || Number(r.ratio_cas || 0) >= 1.15)
-            .sort((a, b) => Number(b.ratio_cas || 0) - Number(a.ratio_cas || 0));
+            .filter((r) => r.primary_target === "인명피해" || liftC(r) >= 1.15)
+            .sort((a, b) => liftC(b) - liftC(a));
         } else {
-          list.sort((a, b) => Number(b.max_ratio || 0) - Number(a.max_ratio || 0));
+          list.sort((a, b) => liftMax(b) - liftMax(a));
         }
 
         if (q) {
@@ -660,17 +666,17 @@
             const badgeCls = isCasTab ? "pill-cas" : "pill-prop";
             const badgeTxt =
               currentFilter === "cas"
-                ? `인명피해 ${Number(r.ratio_cas || 0).toFixed(2)}배`
+                ? `인명피해 평균의 ${liftC(r).toFixed(2)}배`
                 : currentFilter === "prop"
-                ? `대형 재산피해 ${Number(r.ratio_prop || 0).toFixed(2)}배`
-                : `${esc(r.primary_target)} ${Number(r.max_ratio || 0).toFixed(2)}배`;
+                ? `대형 재산피해 평균의 ${liftP(r).toFixed(2)}배`
+                : `${esc(r.primary_target)} 평균의 ${liftMax(r).toFixed(2)}배`;
             const itemsHtml = (r.items || []).map((it) => `<span class="item-tag">${esc(it)}</span>`).join("");
             return `
               <tr>
                 <td>${idx + 1}</td>
                 <td>${itemsHtml}</td>
                 <td><span class="pill ${badgeCls}">${badgeTxt}</span></td>
-                <td>재산 ${r.count_prop}건(<strong>${r.ratio_prop}배</strong>) · 인명 ${r.count_cas}건(<strong>${r.ratio_cas}배</strong>)<br/><span class="muted">전체 ${(r.total_fires || 0).toLocaleString()}건</span></td>
+                <td>재산 ${r.count_prop}건(<strong>${liftP(r).toFixed(2)}배</strong>) · 인명 ${r.count_cas}건(<strong>${liftC(r).toFixed(2)}배</strong>)<br/><span class="muted">전체 ${(r.total_fires || 0).toLocaleString()}건</span></td>
                 <td><code>p ${esc(formatP(r))}</code></td>
                 <td>발화: <strong>${esc(r.top_cause || "-")}</strong><br/><span class="muted">확산: ${esc(r.top_spread || "-")}</span></td>
               </tr>
@@ -720,8 +726,8 @@
             }
             document.getElementById("st-bonf-pass").textContent = `${allRules.length}개`;
 
-            const propCnt = allRules.filter((r) => r.primary_target === "대형 재산피해" || Number(r.ratio_prop || 0) >= 1.15).length;
-            const casCnt = allRules.filter((r) => r.primary_target === "인명피해" || Number(r.ratio_cas || 0) >= 1.15).length;
+            const propCnt = allRules.filter((r) => r.primary_target === "대형 재산피해" || liftP(r) >= 1.15).length;
+            const casCnt = allRules.filter((r) => r.primary_target === "인명피해" || liftC(r) >= 1.15).length;
             document.getElementById("cnt-all").textContent = String(allRules.length);
             document.getElementById("cnt-prop").textContent = String(propCnt);
             document.getElementById("cnt-cas").textContent = String(casCnt);
