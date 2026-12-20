@@ -207,6 +207,7 @@ PUBLIC_FILES = frozenset(
     {
         "/index.html",
         "/index_lsh.html",
+        "/report_lsh.html",
         "/static/app_lsh.js",
         "/static/style.css",
         "/data/jochiwon_pcy_bonferroni_rules.json",
