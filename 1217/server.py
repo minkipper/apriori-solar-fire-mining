@@ -201,6 +201,23 @@ ALLOWED_WMTS_LAYERS = {
 }
 
 
+# 화면이 직접 받는 파일만 내보낸다. 그 밖의 파일(.env, 코드, 원본 CSV, 캐시, 폴더 목록)은 404.
+# 화면이 새 정적 파일을 받아야 하면 여기에 경로를 추가한다.
+PUBLIC_FILES = frozenset(
+    {
+        "/index.html",
+        "/index_lsh.html",
+        "/report_lsh.html",
+        "/static/app_lsh.js",
+        "/static/style.css",
+        "/data/jochiwon_pcy_bonferroni_rules.json",
+        "/data/casualty_tree.json",
+    }
+)
+# 브라우저 주소창이나 다른 사이트가 이 서버를 다른 이름으로 부르는 것(DNS 리바인딩)을 막는다.
+ALLOWED_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "[::1]"})
+
+
 class JochiwonRequestHandler(SimpleHTTPRequestHandler):
     """GeoJSON MIME 타입, UTF-8 인코딩 및 브이월드 백엔드 프록시 엔드포인트를 지원하는 핸들러."""
 
@@ -214,19 +231,35 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
     }
 
     def end_headers(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        # CORS 헤더를 보내지 않는다: 화면과 API가 같은 주소라 필요 없고,
+        # "*"로 열어 두면 사용자가 방문한 아무 웹사이트가 이 서버의 응답을 읽을 수 있다.
+        self.send_header("X-Content-Type-Options", "nosniff")
         if not getattr(self, "_custom_cache", False):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
     def do_OPTIONS(self) -> None:
-        self.send_response(204)
-        self.end_headers()
+        self.send_error(405, "Method Not Allowed")
+
+    def _host_allowed(self) -> bool:
+        server_host = self.server.server_address[0] if self.server else "127.0.0.1"
+        if server_host not in ("127.0.0.1", "localhost", "::1"):
+            return True  # --host로 다른 주소에 연 경우는 사용자가 의도한 공개 실행
+        host = (self.headers.get("Host") or "").strip().lower()
+        hostname = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+        return hostname in ALLOWED_HOSTNAMES
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if not self._host_allowed():
+            self.send_error(403, "Forbidden host")
+            return
+        # 다른 사이트가 사용자 몰래 보낸 요청(예: Solar API 사용량 소모)을 막는다.
+        # application/json 요청은 브라우저가 사전 확인을 거치는데, 이 서버는 CORS를 허용하지 않으므로 막힌다.
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            self._send_json({"error": "Content-Type은 application/json이어야 합니다."}, status=415)
+            return
         if parsed.path == "/api/ai/checklist":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -289,6 +322,9 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if not self._host_allowed():
+            self.send_error(403, "Forbidden host")
+            return
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/weather":
@@ -384,10 +420,18 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                         self.send_error(502, "Tile fetch failed")
                         return
 
-        if path == "/" and not (BUNDLE_DIR / "index.html").is_file() and (BUNDLE_DIR / "index_lsh.html").is_file():
-            self.path = "/index_lsh.html"
+        if path == "/":
+            path = "/index.html" if (BUNDLE_DIR / "index.html").is_file() else "/index_lsh.html"
 
+        if path.startswith("/api/") or path not in PUBLIC_FILES:
+            self.send_error(404, "Not Found")
+            return
+
+        self.path = path
         super().do_GET()
+
+    def do_HEAD(self) -> None:
+        self.send_error(405, "Method Not Allowed")
 
 
 def main(default_path: str = "") -> None:
