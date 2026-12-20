@@ -1,0 +1,17 @@
+# API 키 (각자 .env.example을 복사해서 사용, 절대 커밋하지 않기)
+.env
+.env.*
+!.env.example
+
+# 파이썬 캐시
+__pycache__/
+*.py[cod]
+
+# 실행 중 생기는 캐시 (건축HUB 표제부 등)
+bldg_hub_cache/
+
+# 편집기·OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
