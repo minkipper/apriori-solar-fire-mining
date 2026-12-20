@@ -1,7 +1,8 @@
 @echo off
 cd /d "%~dp0"
 echo [1/2] Installing packages. The first run may take a few minutes...
-python -m pip install -r requirements.txt
+python -c "import numpy, pandas, scipy" >nul 2>&1
+if errorlevel 1 python -m pip install -r requirements.txt
 if errorlevel 1 goto fail
 echo [2/2] Starting the server. Your browser will open. Close this window to stop.
 python run.py

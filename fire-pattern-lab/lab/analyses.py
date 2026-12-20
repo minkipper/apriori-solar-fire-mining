@@ -13,10 +13,17 @@ def _years(y):
     return list(range(2021, 2026)) if y in (None, "전체", 0) else [int(y)]
 
 
+def _annual_region_names(frame, year: int):
+    """Map totals use the same year-end Gunwi affiliation as the boundary display."""
+    gunwi = "대구광역시" if year >= 2023 else "경상북도"
+    return frame["sido"].where(frame["sgg"] != "군위군", gunwi)
+
+
 def national_summary(year: int) -> dict:
     s = data.get()
     a = s["all"]
     y = a[a["year"] == year]
+    y = y.assign(sido=_annual_region_names(y, year))
     by = y.groupby("sido").agg(fires=("sido", "size"), dth=("dth", "sum"), inj=("inj", "sum")).reset_index()
     by = by[by["sido"] != "미상"].sort_values("fires", ascending=False)
     return {
@@ -31,10 +38,10 @@ def national_summary(year: int) -> dict:
 def region_detail(year: int, sido: str) -> dict:
     s = data.get()
     a = s["all"]
-    y = a[(a["year"] == year) & (a["sido"] == sido)]
+    annual = a[a["year"] == year]
+    y = annual[_annual_region_names(annual, year) == sido]
     sgg = (y.groupby("sgg").size().sort_values(ascending=False).head(15))
-    b = s["b"]
-    yb = b[(b["year"] == year) & (b["sido"] == sido)]
+    yb = y[y["FIRE_TYPE_NM"] == "건축,구조물"]
     top_place = yb["FCLT_PLC_MCLSF_NM"].replace("", np.nan).dropna().value_counts().head(6)
     top_cause = yb["IGTN_DMNT_LCLSF_NM"].replace("", np.nan).dropna()
     top_cause = top_cause[~top_cause.str.startswith("미상")].value_counts().head(5)

@@ -74,13 +74,16 @@ def _sgg_pop() -> dict:
     return {}   # 인구 자료가 없어도 화재 건수 지도는 보이게 한다(인구 기준 값만 비어 있음)
 
 
-def sgg_stats(kind: str = "building") -> dict:
+def sgg_stats(kind: str = "building", year: int | None = None) -> dict:
     """시군구별 화재 집계. 키는 '시도|시군구(공백 제거)'이며 2018년 통계청 경계의 이름에 맞춘다."""
     kind = kind if kind in KIND_META else "building"
-    if kind in _SGG_CACHE:
-        return _SGG_CACHE[kind]
+    key = (kind, year)
+    if key in _SGG_CACHE:
+        return _SGG_CACHE[key]
     import pandas as pd
     a = data.get()["all"]
+    if year is not None:
+        a = a[a["year"] == year]
     if kind == "building":
         d = a[(a["FIRE_TYPE_NM"] == "건축,구조물") & (a["year"] >= 2021)]
         big = (pd.to_numeric(d["SO_AREA"], errors="coerce").fillna(0) >= 100)
@@ -91,17 +94,25 @@ def sgg_stats(kind: str = "building") -> dict:
     sgg = d["SGG_NM"].astype(str).str.replace(" ", "", regex=False).replace({"nan": ""})
     sgg = sgg.str.replace(r"^경기도", "", regex=True).str.replace(r"^(부천시).+구$", r"\1", regex=True)
     sgg = sgg.str.replace("화성시만세구", "화성시", regex=False).replace({"미추홀구": "남구"})
-    sido = sido.where(~((sgg == "군위군") & (sido == "대구광역시")), "경상북도")
+    # 연간 지도는 연말 관할을 쓰며 다년간 비교는 기존 2018 경계를 유지한다.
+    gunwi_sido = "대구광역시" if year is not None and year >= 2023 else "경상북도"
+    sido = sido.where(sgg != "군위군", gunwi_sido)
     sgg = sgg.where(~((sido == "세종특별자치시") & (sgg == "")), "세종시")
     t = pd.DataFrame({"s": sido, "g": sgg, "cas": d["casualty"].astype(int), "big": big.astype(int)})
     t = t[(t["g"] != "") & (t["s"] != "")]
     agg = t.groupby(["s", "g"]).agg(n=("cas", "size"), cas=("cas", "sum"), big=("big", "sum")).reset_index()
     pop = _sgg_pop()
+    if gunwi_sido == "대구광역시" and "경상북도|군위군" in pop:
+        pop.setdefault("대구광역시|군위군", pop.pop("경상북도|군위군"))
     rows = {f"{r.s}|{r.g}": {"n": int(r.n), "cas": int(r.cas), "big": int(r.big), "pop": pop.get(f"{r.s}|{r.g}", 0)}
             for r in agg.itertuples()}
-    years = 5 if kind == "building" else 6
-    _SGG_CACHE[kind] = {"meta": dict(KIND_META[kind], years=years, pop_note="주민등록 인구(2025년 12월 말, 행정안전부)"), "rows": rows}
-    return _SGG_CACHE[kind]
+    years = 1 if year is not None else (5 if kind == "building" else 6)
+    meta = dict(KIND_META[kind], years=years, pop_note="주민등록 인구(2025년 12월 말, 행정안전부)")
+    if year is not None:
+        meta["period"] = str(year)
+        meta["boundary_note"] = "2018 경계 바탕 · 군위군 대구 편입 반영" if year >= 2023 else "통계청 2018 경계 바탕"
+    _SGG_CACHE[key] = {"meta": meta, "rows": rows}
+    return _SGG_CACHE[key]
 
 
 def warm_up() -> None:
@@ -123,14 +134,34 @@ def cached(key, fn):
     return val
 
 
+class QueryError(ValueError):
+    pass
+
+
+def _year(q, key, default=None, minimum=2021):
+    value = q.get(key, default)
+    if value is None:
+        return None
+    try:
+        year = int(value)
+    except (TypeError, ValueError):
+        year = 0
+    if not minimum <= year <= 2025:
+        raise QueryError(f"{key}는 {minimum}~2025년 사이의 정수로 선택해 주세요.")
+    return year
+
+
 def _years(q) -> list[int]:
     y = (q.get("years") or q.get("year") or "all")
     if y in ("all", "전체", ""):
         return list(range(2021, 2026))
     if "-" in y:
         a, b = y.split("-")
-        return list(range(int(a), int(b) + 1))
-    return [int(y)]
+        start, end = (_year({"years": value}, "years") for value in (a, b))
+        if start > end:
+            raise QueryError("시작 연도가 종료 연도보다 늦습니다.")
+        return list(range(start, end + 1))
+    return [_year({"year": y}, "year")]
 
 
 def _f(q, k, d):
@@ -159,7 +190,7 @@ def run_analysis(kind: str, q: dict) -> dict:
         return analyses.a_rare(yrs, place)
     if kind == "validate":
         outs = [o for o in (q.get("outcomes") or "").split(",") if o in data.OUTCOMES] or None
-        v = mining.validate(int(_f(q, "test_year", 2025)), place, outs, sup, feats, nb)
+        v = mining.validate(_year(q, "test_year", 2025, minimum=2022), place, outs, sup, feats, nb, sido=q.get("sido"))
         v["kind"] = "validate"
         return v
     return {"error": "알 수 없는 분석 종류입니다."}
@@ -274,6 +305,8 @@ class Handler(BaseHTTPRequestHandler):
                 if STATIC in f.parents and f.is_file():
                     return self._send(200, f.read_bytes(), MIME.get(f.suffix, "application/octet-stream"))
             self._send(404, "찾을 수 없습니다.".encode("utf-8"), "text/plain; charset=utf-8")
+        except QueryError as e:
+            self._json({"error": str(e)}, 400)
         except Exception as e:  # noqa: BLE001
             self._json({"error": f"서버 오류: {e}"}, 500)
 
@@ -342,10 +375,10 @@ class Handler(BaseHTTPRequestHandler):
                                "n_building_2021_2025": int((s["b"]["year"] >= 2021).sum()),
                                "structs": sorted(s["b"]["BLDG_STRCTR_NM"].replace("", "기타 조").unique().tolist())})
         if path == "/api/summary":
-            y = int(q.get("year", 2025))
+            y = _year(q, "year", 2025)
             return self._json(cached(("summary", y), lambda: analyses.national_summary(y)))
         if path == "/api/region":
-            return self._json(analyses.region_detail(int(q.get("year", 2025)), q.get("sido", "")))
+            return self._json(analyses.region_detail(_year(q, "year", 2025), q.get("sido", "")))
         if path == "/api/mine":
             rows = data.subset(_years(q), q.get("place", "전체"))
             feats = "basic" if q.get("features") == "basic" else "full"
@@ -378,10 +411,10 @@ class Handler(BaseHTTPRequestHandler):
                 _cache["wildfire"] = special.wildfire()
             return self._json(_cache["wildfire"])
         if path == "/api/sgg-stats":
-            return self._json(sgg_stats(q.get("kind", "building")))
+            return self._json(sgg_stats(q.get("kind", "building"), _year(q, "year")))
         if path == "/api/scorecheck":
             from . import scorecheck
-            return self._json(scorecheck.check(int(q.get("test_year", 2025)), q.get("place", "전체")))
+            return self._json(scorecheck.check(_year(q, "test_year", 2025, minimum=2022), q.get("place", "전체")))
         if path == "/api/record.md":
             return self._send(200, record_markdown().encode("utf-8"), "text/markdown; charset=utf-8",
                               {"Content-Disposition": "attachment; filename*=UTF-8''research-record.md"})
@@ -394,11 +427,16 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": "알 수 없는 API입니다."}, 404)
 
 
-def serve(host="127.0.0.1", port=8765):
-    threading.Thread(target=warm_up, daemon=True).start()
+def serve(host="127.0.0.1", port=8765, *, open_browser=False):
     srv = ThreadingHTTPServer((host, port), Handler)
-    print(f"파이어사이트: http://{host}:{port}  (자료 불러오는 중, 첫 화면은 10~20초 걸릴 수 있습니다)")
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    url = f"http://{host}:{srv.server_port}"
+    threading.Thread(target=warm_up, daemon=True).start()
+    print(f"파이어사이트: {url}  (자료를 불러오는 중입니다)", flush=True)
+    if open_browser:
+        import webbrowser
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+    with srv:
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass

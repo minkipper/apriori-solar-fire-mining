@@ -94,7 +94,8 @@ async function pageMap() {
 }
 async function sideHome() {
   MS.summary = await api("/api/summary", { year: MS.year });
-  const s = MS.summary;
+  const s = MS.summary, mapStats = await loadKind(MS.kind);
+  const ranks = Object.entries(provinceRows()).sort((a, b) => b[1].n - a[1].n);
   $("#side").innerHTML = `<div class="eyebrow">NATIONAL FIRE ATLAS</div><h1>전국 화재 지도</h1><div class="muted">지역 통계와 건물 조건별 분석 리포트</div>
   <details class="howto" ${howtoClosed() ? "" : "open"}><summary><b>처음이라면</b> <span class="muted small">이렇게 써 보세요</span></summary>
    <ol class="small" style="margin:6px 0 4px 18px;padding:0;line-height:1.6"><li>지도의 <b>색</b>은 화재가 많은 곳일수록 진합니다. 확대하면 시도 → 시군구 → 읍면동 → 건물 순으로 세밀해집니다.</li><li>시군구를 누르면 <b>그 지역의 건수·추정 등급·화재 종류별 비교</b>가 열립니다.</li><li>16단계 이상 확대해 <b>건물을 누르면</b> 점검 우선순위 리포트가 나옵니다.</li></ol>
@@ -103,10 +104,10 @@ async function sideHome() {
   <div id="sres" class="small muted"></div>
   <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px"><b>지역별 화재 현황</b>
     <select id="ysel">${META.years.slice().reverse().map(y => `<option ${y === MS.year ? "selected" : ""} value="${y}">${y}년</option>`).join("")}</select></div>
-  <div class="hero-card"><div class="muted small" style="color:#cfe0ee">${MS.year}년 전국 화재 발생</div><div class="big">${fmt(s.fires)}<small style="font-size:18px"> 건</small></div>
-    <div class="row"><span>사망 ${fmt(s.deaths)}명</span><span>부상 ${fmt(s.injured)}명</span></div></div>
+  <div class="hero-card"><div class="muted small" style="color:#cfe0ee">${MS.year}년 전국 ${esc(mapStats.meta.label)} · 지도 집계</div><div class="big">${ranks.length ? fmt(ranks.reduce((n, [, r]) => n + r.n, 0)) : "—"}<small style="font-size:18px"> 건</small></div>
+    <div class="row"><span>같은 해 전체 화재 ${fmt(s.fires)}건</span></div></div>
   <div style="display:flex;justify-content:space-between"><b>시도별 탐색</b><span class="muted small">발생 건수순</span></div>
-  <ul class="rank">${s.sido.map((r, i) => `<li data-s="${esc(r.name)}"><span class="no">${String(i + 1).padStart(2, "0")}</span><span class="nm">${esc(r.name)}</span><span>${fmt(r.fires)}건</span><span class="muted">›</span></li>`).join("")}</ul>
+  <ul class="rank">${ranks.map(([name, r], i) => `<li data-s="${esc(name)}"><span class="no">${String(i + 1).padStart(2, "0")}</span><span class="nm">${esc(name)}</span><span>${fmt(r.n)}건</span><span class="muted">›</span></li>`).join("")}</ul>
   <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
   ${reportForm()}`;
   $("#ysel").onchange = async e => { MS.year = +e.target.value; await sideHome(); await drawMap(); };
@@ -123,41 +124,59 @@ async function doSearch(q) {
   if (!q) { out.textContent = ""; return; }
   const hit = Object.keys(SIDO_XY).find(n => n.includes(q) || SIDO_SHORT(n) === q);
   if (hit) { out.textContent = ""; return selectSido(hit); }
-  for (const n of Object.keys(SIDO_XY)) {
-    const r = await api("/api/region", { year: MS.year, sido: n });
-    const g = (r.sgg || []).find(x => x.name.includes(q));
-    if (g) { out.innerHTML = `${esc(n)} ${esc(g.name)}: ${MS.year}년 ${fmt(g.fires)}건`; return selectSido(n); }
+  const keys = Object.keys(sggRows());
+  const exact = keys.filter(key => key.split("|")[1] === q || key.replace("|", " ") === q);
+  const matches = exact.length ? exact : keys.filter(key => key.replace("|", " ").includes(q));
+  const openDistrict = async district => {
+    const feature = await findSgg(district);
+    if (feature) return showSgg(feature);
+    return selectSido(district.split("|")[0]);
+  };
+  if (matches.length === 1) return openDistrict(matches[0]);
+  if (matches.length > 1) {
+    out.replaceChildren(document.createTextNode("같은 이름의 지역이 있습니다. 시도·시군구를 선택해 주세요."));
+    matches.forEach(key => {
+      const button = document.createElement("button");
+      button.type = "button"; button.className = "btn"; button.textContent = key.replace("|", " ");
+      button.onclick = () => openDistrict(key);
+      out.appendChild(button);
+    });
+    return;
   }
   out.textContent = "일치하는 시도·시군구를 찾지 못했습니다. 도로명·건물 검색은 V-World 키를 연결해야 합니다.";
 }
-async function selectSido(name) {
+async function selectSido(name, { focus = true } = {}) {
   closeTips();
   MS.sido = name; MS.sgg = null;
   const r = await api("/api/region", { year: MS.year, sido: name });
+  const { meta, rows } = await loadKind(MS.kind);
+  const districts = Object.entries(rows).filter(([key]) => key.startsWith(name + "|")).sort((a, b) => b[1].n - a[1].n);
+  const fireCount = districts.reduce((n, [, row]) => n + row.n, 0);
   const side = $("#side");
   side.scrollTop = 0;
   const box = document.createElement("div");
   box.innerHTML = `<button class="btn" id="backAll">‹ 전국 보기</button>
   <div class="eyebrow" style="margin-top:10px">${MS.year}년</div><h2 style="margin:2px 0 8px">${esc(name)}</h2>
-  <div class="hero-card"><div class="big">${fmt(r.fires)}<small style="font-size:18px"> 건</small></div><div class="row"><span>사망 ${fmt(r.deaths)}명</span><span>부상 ${fmt(r.injured)}명</span><span>건축·구조물 ${fmt(r.building_fires)}건</span></div></div>
+  <div class="hero-card"><div class="muted small" style="color:#cfe0ee">${esc(meta.label)} · 지도 집계</div><div class="big">${fmt(fireCount)}<small style="font-size:18px"> 건</small></div><div class="row"><span>같은 해 전체 화재 ${fmt(r.fires)}건</span></div></div>
   ${shareBar()}
-  <b>시군구별 발생 건수</b>${hbars(r.sgg.map(x => ({ l: x.name, v: x.fires, t: fmt(x.fires) })), { w: 80 })}
+  <b>시군구별 ${esc(meta.label)} 건수</b>${hbars(districts.slice(0, 15).map(([key, row]) => ({ l: key.split("|")[1], v: row.n, t: fmt(row.n) })), { w: 80 })}
   <b>건축·구조물 장소 분포</b>${hbars(r.places.map(x => ({ l: x.name, v: x.fires, t: fmt(x.fires), c: "#ee7a35" })))}
-  <b>주요 발화요인</b>${hbars(r.causes.map(x => ({ l: x.name, v: x.fires, t: fmt(x.fires), c: "#1f8a5b" })))}
+  <b>건축·구조물 주요 발화요인</b>${hbars(r.causes.map(x => ({ l: x.name, v: x.fires, t: fmt(x.fires), c: "#1f8a5b" })))}
   <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">${reportForm()}`;
   side.innerHTML = "";
   side.appendChild(box);
   $("#backAll").onclick = async () => { MS.sido = null; await sideHome(); focusKorea(); };
   bindReportForm();
-  focusSido(name);
+  if (focus) focusSido(name);
 }
 
 /* 지도 그리기: Leaflet + 시도 경계(GeoJSON)가 가능하면 사용, 아니면 내장 SVG 버블 지도 */
 const GEO_URL = "https://cdn.jsdelivr.net/gh/southkorea/southkorea-maps@master/kostat/2018/json/skorea-provinces-2018-geo.json";
 function colorFor(v, max) { const t = Math.sqrt(v / max); const a = [214, 232, 226], b = [20, 62, 86]; return `rgb(${a.map((x, i) => Math.round(x + (b[i] - x) * t)).join(",")})`; }
 async function drawMap() {
-  const s = MS.summary, box = $("#map");
-  if (typeof L === "undefined" || window.__noLeaflet) { return drawFallback(box, s, Math.max(...s.sido.map(r => r.fires))); }
+  const box = $("#map");
+  await loadKind(MS.kind);
+  if (typeof L === "undefined" || window.__noLeaflet) return drawFallback(box, provinceValues());
   if (!MS.map) {
     box.innerHTML = "";
     MS.map = L.map(box, { zoomControl: true }).setView(MS.startView || [36.3, 127.8], MS.startView ? MS.startView.z : 7);
@@ -168,9 +187,7 @@ async function drawMap() {
     initBuildings(); initModeControl();
   }
   MS.layers.forEach(l => MS.map.removeLayer(l)); MS.layers = [];
-  let geo = MS.geo;
-  if (!geo) { try { geo = MS.geo = await loadTopo(["/static/geo/provinces.topo.json"], GEO_URL); } catch (e) { geo = null; MS.provErr = String(e && e.message || e); } }
-  await loadKind(MS.kind);
+  const geo = await provinceGeo(MS.year).catch(e => { MS.provErr = String(e); return null; });
   const vals = provinceValues(), br = classBreaks(Object.values(vals).filter(v => v != null));
   MS.provBreaks = br;
   const text = n => vals[n] == null ? "-" : fmtV(vals[n]);
@@ -178,7 +195,7 @@ async function drawMap() {
   if (geo) {
     const layer = L.geoJSON(geo, {
       style: f => ({ color: "#3b4d5c", weight: 1.4, fillColor: classColor(vals[nameOf(f)], br), fillOpacity: .8 }),
-      onEachFeature: (f, l) => { const n = nameOf(f); l.on("click", () => selectSido(n)); l.bindTooltip(() => `<b>${esc(n)}</b><br>${esc(MS.kstats[MS.kind].meta.label)} ${text(n)}${MS.metric === "n" ? "건" : ""}`, { sticky: true }); }
+      onEachFeature: (f, l) => { const n = nameOf(f); l.on("click", () => selectSido(n)); l.bindTooltip(() => `<b>${esc(n)}</b><br>${MS.year}년 ${esc(mapStats().meta.label)} ${text(n)}${MS.metric === "n" && vals[n] != null ? "건" : ""}`, { sticky: true }); }
     }).addTo(MS.map);
     MS.provLayer = layer; MS.layers.push(layer); markSido(MS.sido);
   } else {
@@ -197,16 +214,16 @@ function nameOf(f) {
   const nm = p.name || p.CTP_KOR_NM || "";
   return Object.keys(SIDO_XY).find(n => n === nm || SIDO_SHORT(n) === SIDO_SHORT(nm)) || nm;
 }
-function drawFallback(box, s, max) {
+function drawFallback(box, values) {
   MS.fallback = true;
   const W = 520, H = 640, X = lon => (lon - 124.4) / (130.2 - 124.4) * W, Y = lat => (38.9 - lat) / (38.9 - 33.0) * H;
-  const byName = Object.fromEntries(s.sido.map(r => [r.name, r]));
+  const max = Math.max(1, ...Object.values(values).filter(Number.isFinite));
   box.innerHTML = `<svg class="fb" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" style="background:#e4edf3">${Object.keys(SIDO_XY).map(n => {
-    const [la, lo] = SIDO_XY[n], v = byName[n]?.fires || 0, r = 9 + 27 * Math.sqrt(v / max);
-    return `<g style="cursor:pointer" data-s="${esc(n)}"><circle cx="${X(lo)}" cy="${Y(la)}" r="${r}" fill="${colorFor(v, max)}" stroke="#fff" stroke-width="2" fill-opacity=".9"/><text x="${X(lo)}" y="${Y(la) - 2}" text-anchor="middle" font-size="12" font-weight="700" fill="${Math.sqrt(v / max) > .45 ? "#fff" : "#14324b"}">${esc(SIDO_SHORT(n))}</text><text x="${X(lo)}" y="${Y(la) + 12}" text-anchor="middle" font-size="11" fill="${Math.sqrt(v / max) > .45 ? "#fff" : "#14324b"}">${fmt(v)}</text></g>`;
+    const [la, lo] = SIDO_XY[n], value = values[n], v = value ?? 0, r = 9 + 27 * Math.sqrt(v / max);
+    return `<g style="cursor:pointer" data-s="${esc(n)}"><circle cx="${X(lo)}" cy="${Y(la)}" r="${r}" fill="${colorFor(v, max)}" stroke="#fff" stroke-width="2" fill-opacity=".9"/><text x="${X(lo)}" y="${Y(la) - 2}" text-anchor="middle" font-size="12" font-weight="700" fill="${Math.sqrt(v / max) > .45 ? "#fff" : "#14324b"}">${esc(SIDO_SHORT(n))}</text><text x="${X(lo)}" y="${Y(la) + 12}" text-anchor="middle" font-size="11" fill="${Math.sqrt(v / max) > .45 ? "#fff" : "#14324b"}">${value == null ? "—" : fmtV(value)}</text></g>`;
   }).join("")}</svg>`;
   $$("g[data-s]", box).forEach(g => g.onclick = () => selectSido(g.dataset.s));
-  $("#maptip").textContent = "지도 라이브러리를 불러오지 못해 간이 지도로 표시합니다. 원의 크기와 색이 건수를 뜻합니다.";
+  $("#maptip").textContent = `${MS.year}년 ${mapStats().meta.label} · ${metricFn()[0]} · 시도 간이 지도`;
 }
 function markSido(name) {   // 선택한 시도의 실제 경계를 굵게 표시(없으면 전체 원상복구)
   if (!MS.provLayer) return;
@@ -218,25 +235,29 @@ function focusSido(n) { markSido(n); if (MS.map && SIDO_XY[n]) MS.map.flyTo(SIDO
 const SGG_URL = "https://cdn.jsdelivr.net/gh/southkorea/southkorea-maps@master/kostat/2018/json/skorea-municipalities-2018-geo.json";
 const CLASS_COL = ["#ffe680", "#ffb04a", "#f2713a", "#d0302b", "#7a0f1b"];   // 연한 노랑 → 진한 적갈색
 const KIND_LABEL = { building: "건축·구조물 화재", wild: "산불(임야 화재)", natural: "자연적 요인 화재" };
-const METRICS = { n: ["화재 건수", r => r.n, 0], pop: ["인구 10만 명당 연평균 건수", r => r.n / MS.years() / r.pop * 1e5, 0], cas: ["인명피해 비율", r => r.cas / r.n, 30], big: ["오래 타거나 크게 번진 비율", r => r.big / r.n, 30] };
+const METRICS = { n: ["화재 건수", r => r.n, 0], pop: ["인구 10만 명당 건수", r => r.pop ? r.n / r.pop * 1e5 : null, 0], cas: ["인명피해 비율", r => r.cas / r.n, 30], big: ["오래 타거나 크게 번진 비율", r => r.big / r.n, 30] };
 MS.kind = "building"; MS.metric = "n"; MS.kstats = {};
-async function loadKind(kind) {
-  if (!MS.kstats[kind] || MS.kstats[kind].stub) {
-    let j = null; try { j = await api("/api/sgg-stats", { kind }); } catch (e) { j = { error: String(e && e.message || e) }; }
+const statKey = (kind, year) => `${kind}:${year ?? "all"}`;
+const mapStats = () => MS.kstats[statKey(MS.kind, MS.year)];
+async function loadKind(kind, year = MS.year) {
+  const key = statKey(kind, year);
+  if (!MS.kstats[key] || MS.kstats[key].stub) {
+    let j = null; try { j = await api("/api/sgg-stats", year == null ? { kind } : { kind, year }); } catch (e) { j = { error: String(e && e.message || e) }; }
     if (j && j.rows) MS.statsErr = null;
-    else { MS.statsErr = "시군구 통계를 만들지 못했습니다: " + ((j && j.error) || "응답 없음"); console.error(MS.statsErr); return (MS.kstats[kind] = { stub: true, meta: { label: "화재", period: "", big: "", years: 1, pop_note: "" }, rows: {} }); }   // 빈 값으로 두되 다음에 다시 시도
-    MS.kstats[kind] = j;
+    else { MS.statsErr = "시군구 통계를 만들지 못했습니다: " + ((j && j.error) || "응답 없음"); console.error(MS.statsErr); return (MS.kstats[key] = { stub: true, meta: { label: KIND_LABEL[kind], period: String(year ?? ""), big: "", years: 1, pop_note: "" }, rows: {} }); }
+    MS.kstats[key] = j;
   }
-  return MS.kstats[kind];
+  return MS.kstats[key];
 }
-MS.years = () => MS.kstats[MS.kind].meta.years;
 function metricFn() { return METRICS[MS.metric]; }
-function provinceValues() {   // 시도별 값: 건축·구조물 건수는 선택한 연도 요약, 나머지는 시군구 집계를 시도로 합산
-  if (MS.kind === "building" && MS.metric === "n" && MS.summary) return Object.fromEntries(MS.summary.sido.map(r => [r.name, r.fires]));
+function provinceRows() {
   const agg = {};
-  for (const [k, r] of Object.entries(MS.kstats[MS.kind].rows)) { const sd = k.split("|")[0], a = agg[sd] || (agg[sd] = { n: 0, cas: 0, big: 0, pop: 0 }); a.n += r.n; a.cas += r.cas; a.big += r.big; a.pop += r.pop; }
+  for (const [k, r] of Object.entries(sggRows())) { const sd = k.split("|")[0], a = agg[sd] || (agg[sd] = { n: 0, cas: 0, big: 0, pop: 0 }); a.n += r.n; a.cas += r.cas; a.big += r.big; a.pop += r.pop; }
+  return agg;
+}
+function provinceValues() {
   const [, fn, minN] = metricFn();
-  return Object.fromEntries(Object.entries(agg).map(([k, a]) => [k, a.n >= minN ? fn(a) : null]));
+  return Object.fromEntries(Object.entries(provinceRows()).map(([k, a]) => [k, a.n >= minN && (MS.metric !== "pop" || a.pop > 0) ? fn(a) : null]));
 }
 function classBreaks(vals) {    // 5분위 경계(같은 개수씩 다섯 구간)
   const v = vals.filter(x => x != null && isFinite(x)).sort((a, b) => a - b); if (!v.length) return [0, 0, 0, 0];
@@ -246,10 +267,17 @@ function classColor(x, br) { if (x == null) return "#e3e8ec"; let i = 0; while (
 const fmtV = v => MS.metric === "n" ? fmt(Math.round(v)) : MS.metric === "pop" ? v.toFixed(1) : pct(v);
 function updateLegend() {
   const el = $("#maplg"); if (!el) return;
-  const br = MS.sggActive ? MS.sggBreaks : MS.provBreaks, m = MS.kstats[MS.kind] && MS.kstats[MS.kind].meta; if (!br || !m) return;
-  const lo = [null, ...br], hi = [...br, null], name = MS.metric === "big" ? m.big : metricFn()[0];
-  el.innerHTML = `<b>${esc(m.label)} · ${esc(name)}</b><div class="small muted">${esc(m.period)}${MS.sggActive ? " · 시군구" : " · 시도"}</div>` +
-    CLASS_COL.map((c, i) => `<div><i style="background:${c}"></i>${i === 0 ? `${fmtV(br[0])} 미만` : i === 4 ? `${fmtV(br[3])} 이상` : `${fmtV(br[i - 1])} ~ ${fmtV(br[i])}`}</div>`).join("") + `<div><i style="background:#e3e8ec"></i>${MS.metric === "n" || MS.metric === "pop" ? "기록 없음" : "30건 미만(표본 적음)"}</div>`;
+  const br = MS.sggActive ? MS.sggBreaks : MS.provBreaks, m = mapStats()?.meta; if (!br || !m) return;
+  const name = MS.metric === "big" ? m.big : metricFn()[0];
+  const emd = !MS.emdLayer ? "" : MS.emdStats
+    ? `<div class="small muted">읍면동은 2018년 참고 경계 · ${esc(MS.emdStats.meta.period)}년 모든 유형의 이름 일치 건수</div>`
+    : '<div class="small muted">읍면동은 2018년 참고 경계 · 연결된 집계 파일 없음</div>';
+  if (MS.map?.getZoom() >= BLD_MIN_ZOOM) {
+    el.innerHTML = "<b>건물 도형</b><div class='small muted'>화재 기록 연결 자료가 있으면 해당 건물을 별도 색으로 표시합니다.</div>" + emd;
+    return;
+  }
+  el.innerHTML = `<b>${esc(m.label)} · ${esc(name)}</b><div class="small muted">${esc(m.period)}년${MS.sggActive ? " · 시군구" : " · 시도"}</div><div class="small muted">${esc(m.boundary_note || "")}</div>` +
+    CLASS_COL.map((c, i) => `<div><i style="background:${c}"></i>${i === 0 ? `${fmtV(br[0])} 미만` : i === 4 ? `${fmtV(br[3])} 이상` : `${fmtV(br[i - 1])} ~ ${fmtV(br[i])}`}</div>`).join("") + `<div><i style="background:#e3e8ec"></i>${MS.metric === "n" || MS.metric === "pop" ? "집계 자료 없음" : "기록 없음 또는 30건 미만"}</div>` + emd;
 }
 function initModeControl() {
   const Ctl = L.Control.extend({ onAdd() {
@@ -267,13 +295,15 @@ function initModeControl() {
   new Ctl({ position: "topright" }).addTo(MS.map);
 }
 function modeTip() {
-  const m = MS.kstats[MS.kind]?.meta; if (!m) return "시도별 화재 건수 · 색이 진할수록 많습니다";
-  return `${KIND_LABEL[MS.kind]} · ${m.period}${MS.kind === "building" && MS.metric === "n" ? `(시도 숫자는 ${MS.year}년)` : ""} · 확대하면 시군구, 더 확대하면 건물`;
+  const m = mapStats()?.meta; if (!m) return "시도별 화재 건수 · 색이 진할수록 많습니다";
+  return `${m.label} · ${m.period}년 · ${MS.sggActive ? "시군구" : "시도"}`;
 }
 async function applyMode() {
   closeTips();
   await drawMap();
-  const tip = $("#maptip"); if (tip) tip.textContent = modeTip();
+  if (MS.sgg) { const f = await findSgg(MS.sgg); if (f) await showSgg(f, { fit: false }); }
+  else if (MS.sido) await selectSido(MS.sido, { focus: false });
+  else await sideHome();
 }
 function simplifyRing(r, tol) { const o = [r[0]]; let l = r[0]; for (let i = 1; i < r.length - 1; i++) { if (Math.abs(r[i][0] - l[0]) + Math.abs(r[i][1] - l[1]) >= tol) { o.push(r[i]); l = r[i]; } } o.push(r[r.length - 1]); return o.length >= 4 ? o : r; }
 function simplifyGeo(g) {
@@ -281,9 +311,54 @@ function simplifyGeo(g) {
   g.features.forEach(ft => { const t = ft.geometry; t.coordinates = t.type === "Polygon" ? f(t.coordinates) : t.coordinates.map(f).filter(p => p.length); });
   return g;
 }
-function sggKey(f) { const p = f.properties || {}; return (SIDO_CODE[String(p.code).slice(0, 2)] || "") + "|" + p.name; }
+function historicalSggKey(f) {
+  const p = f.properties || {};
+  return (SIDO_CODE[String(p.code).slice(0, 2)] || "") + "|" + p.name;
+}
+function sggKey(f) {
+  return MS.year >= 2023 && String(f.properties.code) === "37310" ? "대구광역시|군위군" : historicalSggKey(f);
+}
 const SGG_TOPO = "https://cdn.jsdelivr.net/gh/southkorea/southkorea-maps@master/kostat/2018/json/skorea-municipalities-2018-topo.json";
 const EMD_TOPO = "https://cdn.jsdelivr.net/gh/southkorea/southkorea-maps@master/kostat/2018/json/skorea-submunicipalities-2018-topo.json";
+async function districtTopology() {
+  if (!MS.districtTopology) {
+    MS.districtTopology = (async () => {
+      for (const url of ["/static/geo/municipalities.topo.json", SGG_TOPO]) {
+        try {
+          const response = await fetch(url);
+          if (!response.ok) continue;
+          const topology = await response.json();
+          if (topology.type === "Topology") return topology;
+        } catch (e) { /* 다음 파일로 넘어간다 */ }
+      }
+      throw new Error("시군구 경계 파일을 불러오지 못했습니다.");
+    })().catch(error => { MS.districtTopology = null; throw error; });
+  }
+  return MS.districtTopology;
+}
+async function provinceGeo(year) {
+  MS.geo ??= await loadTopo(["/static/geo/provinces.topo.json"], GEO_URL);
+  if (year < 2023) return MS.geo;
+  if (!MS.transferredProvinceGeo) {
+    const topology = await districtTopology();
+    const districts = Object.values(topology.objects)[0].geometries;
+    const codeOf = district => String(district.properties.code);
+    const gunwi = districts.find(district => codeOf(district) === "37310");
+    if (!gunwi) throw new Error("군위군 경계가 없습니다.");
+    const daegu = districts.filter(district => codeOf(district).startsWith("22"));
+    const gyeongbuk = districts.filter(district => codeOf(district).startsWith("37") && district !== gunwi);
+    MS.transferredProvinceGeo = {
+      ...MS.geo,
+      features: MS.geo.features.map(feature => {
+        const name = nameOf(feature);
+        if (name === "대구광역시") return { ...feature, geometry: topojson.merge(topology, [...daegu, gunwi]) };
+        if (name === "경상북도") return { ...feature, geometry: topojson.merge(topology, gyeongbuk) };
+        return feature;
+      }),
+    };
+  }
+  return MS.transferredProvinceGeo;
+}
 async function loadTopo(urls, geoFallback) {   // 우리 서버에 둔 파일을 먼저, 안 되면 인터넷(CDN)을 시도한다
   let lastErr = null;
   for (const url of [].concat(urls)) {
@@ -299,7 +374,12 @@ async function loadTopo(urls, geoFallback) {   // 우리 서버에 둔 파일을
 }
 function bboxOf(g) { let a = 1e9, b = 1e9, c = -1e9, d = -1e9; const walk = x => { if (typeof x[0] === "number") { if (x[0] < a) a = x[0]; if (x[0] > c) c = x[0]; if (x[1] < b) b = x[1]; if (x[1] > d) d = x[1]; } else x.forEach(walk); }; walk(g.coordinates); return [a, b, c, d]; }
 function getSggGeo() {
-  if (!MS.sggGeoP) MS.sggGeoP = loadTopo(["/static/geo/municipalities.topo.json", SGG_TOPO], SGG_URL).then(g => { if (!g) throw new Error("시군구 경계 응답이 비어 있습니다"); simplifyGeo(g); g.features.forEach(f => { f._bb = bboxOf(f.geometry); }); MS.sggName = Object.fromEntries(g.features.map(f => [String(f.properties.code), f.properties.name])); return g; }).catch(e => { console.error("시군구 경계 불러오기 실패", e); MS.sggErr = String(e && e.message || e); MS.sggGeoP = null; return null; });   // 실패해도 다음에 다시 시도
+  if (!MS.sggGeoP) MS.sggGeoP = districtTopology().then(t => {
+    const g = topojson.feature(t, Object.values(t.objects)[0]);
+    simplifyGeo(g); g.features.forEach(f => { f._bb = bboxOf(f.geometry); });
+    MS.sggName = Object.fromEntries(g.features.map(f => [String(f.properties.code), f.properties.name]));
+    return g;
+  }).catch(e => { console.error("시군구 경계 불러오기 실패", e); MS.sggErr = String(e); MS.sggGeoP = null; return null; });
   return MS.sggGeoP;
 }
 function sggAt(lng, lat) {   // 점이 들어 있는 시군구 찾기
@@ -307,7 +387,7 @@ function sggAt(lng, lat) {   // 점이 들어 있는 시군구 찾기
   for (const f of g.features) {
     const b = f._bb; if (lng < b[0] || lng > b[2] || lat < b[1] || lat > b[3]) continue;
     const polys = f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates;
-    if (polys.some(p => pointInRing(lng, lat, p[0]))) return f;
+    if (polys.some(p => pointInRing(lng, lat, p[0]) && !p.slice(1).some(ring => pointInRing(lng, lat, ring)))) return f;
   }
   return null;
 }
@@ -327,7 +407,7 @@ async function ensureSgg() {
 }
 /* 읍·면·동 경계선: 화면에 들어온 것만 가볍게 그린다(통계는 시군구까지만 있어 색칠은 하지 않음) */
 const EMD_STYLE = { color: "#5b6b78", weight: 1, opacity: .75, fill: true, fillOpacity: 0, dashArray: "4 3" };
-const emdBase = n => String(n).replace(/[0-9·ㆍ]/g, "").replace(/동가$/, "가").replace(/가동$/, "가").replace(/(읍|면|동)$/, "");   // 행정동(종로1·2·3·4가동)·법정동(종로1가)·읍면 승격 등 이름 차이를 줄인다
+const emdBase = n => String(n).trim().normalize("NFC"); // 번호·접미사가 다른 행정동을 합치지 않는다.
 function ensureEmd() {
   if (!MS.emdP) MS.emdP = (async () => {
     try {
@@ -345,16 +425,17 @@ function indexEmd() {   // 소방청 읍면동 집계를 지도의 읍면동 경
   const st = MS.emdStats, feats = MS.emdFeats; if (!st || !feats) return;
   const by = {};   // "시도|시군구" -> { 기준이름: {n, dead, inj, used} }
   for (const [k, r] of Object.entries(st.rows)) { const [sd, g, e] = k.split("|"), kk = sd + "|" + g; ((by[kk] = by[kk] || {})[emdBase(e)] = by[kk][emdBase(e)] || { n: 0, dead: 0, inj: 0, used: 0 }); const t = by[kk][emdBase(e)]; t.n += r.n; t.dead += r.dead; t.inj += r.inj; }
-  const cnt = {};   // 같은 기준이름을 쓰는 경계가 여럿이면 건수를 나눠 갖는다
+  const cnt = {};   // 같은 이름을 가진 경계가 여럿이면 연결을 보류한다.
   const key = f => (SIDO_CODE[String(f.properties.code).slice(0, 2)] || "") + "|" + ((MS.sggName || {})[String(f.properties.code).slice(0, 5)] || "");
   feats.forEach(f => { const k = key(f) + "|" + emdBase(f.properties.name); cnt[k] = (cnt[k] || 0) + 1; });
   let hit = 0; const sgTot = {}, sgHit = {};
   for (const [kk, o] of Object.entries(by)) sgTot[kk] = Object.values(o).reduce((a, x) => a + x.n, 0);
   feats.forEach(f => {
-    const row = (by[key(f)] || {})[emdBase(f.properties.name)], k = cnt[key(f) + "|" + emdBase(f.properties.name)];
-    if (row) sgHit[key(f)] = (sgHit[key(f)] || 0) + row.n / k;
-    f._fire = row ? { n: Math.round(row.n / k), dead: Math.round(row.dead / k), inj: Math.round(row.inj / k), split: k > 1 } : null;
-    if (row) { hit += row.n / k; }
+    const name = emdBase(f.properties.name);
+    const row = cnt[key(f) + "|" + name] === 1 ? (by[key(f)] || {})[name] : null;
+    if (row) sgHit[key(f)] = (sgHit[key(f)] || 0) + row.n;
+    f._fire = row ? { n: row.n, dead: row.dead, inj: row.inj } : null;
+    if (row) hit += row.n;
   });
   MS.emdUnlinked = Object.fromEntries(Object.keys(sgTot).map(kk => [kk, Math.max(0, Math.round(sgTot[kk] - (sgHit[kk] || 0)))]));
   const total = st.meta.n - (st.meta.unparsed || 0);
@@ -365,7 +446,7 @@ function emdAt(lng, lat) {
   for (const f of MS.emdFeats || []) {
     const b = f._bb; if (lng < b[0] || lng > b[2] || lat < b[1] || lat > b[3]) continue;
     const polys = f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates;
-    if (polys.some(p => pointInRing(lng, lat, p[0]))) return f;
+    if (polys.some(p => pointInRing(lng, lat, p[0]) && !p.slice(1).some(ring => pointInRing(lng, lat, ring)))) return f;
   }
   return null;
 }
@@ -377,14 +458,14 @@ async function emdInfoFor(lng, lat) {   // 건물 리포트용: 이 위치의 �
 }
 function emdTipHtml(f) {
   const sg = (MS.sggName || {})[String(f.properties.code).slice(0, 5)] || "", h = `<b>${esc(sg)} ${esc(f.properties.name)}</b>`, p = MS.emdStats && MS.emdStats.meta.period;
-  if (!MS.emdStats) return h;
+  if (!MS.emdStats) return h + "<br>2018년 읍면동 참고 경계 · 연결된 집계 파일 없음";
   if (!f._fire) { const un = (MS.emdUnlinked || {})[(SIDO_CODE[String(f.properties.code).slice(0, 2)] || "") + "|" + sg]; return h + `<br>이 동네 이름으로 연결된 기록 없음<br><span class='muted'>행정동·법정동 이름이 달라 못 찾았을 수 있습니다${un ? ` (이 시군구에서 동네를 못 찾은 기록 ${fmt(un)}건)` : ""}</span>`; }
-  return h + `<br>화재 ${fmt(f._fire.n)}건 (${esc(p)}, 모든 종류)${f._fire.dead + f._fire.inj ? `<br>사망 ${f._fire.dead}명 · 부상 ${f._fire.inj}명` : ""}${f._fire.split ? "<br><span class='muted'>이름이 같은 동이 여럿이라 나눈 추정값</span>" : ""}`;
+  return h + `<br>화재 ${fmt(f._fire.n)}건 (${esc(p)}, 모든 종류)${f._fire.dead + f._fire.inj ? `<br>사망 ${f._fire.dead}명 · 부상 ${f._fire.inj}명` : ""}<br><span class='muted'>2018년 경계에 이름으로 연결한 참고 집계</span>`;
 }
 function refreshEmd() {
   const m = MS.map; if (!m) return;
   const z = m.getZoom(), want = z >= 12 && z < BLD_MIN_ZOOM + 3;
-  if (!want) { if (MS.emdLayer) { m.removeLayer(MS.emdLayer); MS.emdLayer = null; MS.emdKey = ""; const t = $("#maptip"); if (t && MS.emdStats && MS.kstats[MS.kind]) t.textContent = modeTip(); } return; }
+  if (!want) { if (MS.emdLayer) { m.removeLayer(MS.emdLayer); MS.emdLayer = null; MS.emdKey = ""; updateLegend(); } return; }
   if (!MS.emdFeats) { ensureEmd(); return; }
   const emdNote = () => { const t = $("#maptip"); if (t && MS.emdStats && MS.emdLayer) t.textContent = `읍면동 색 = 소방청 ${MS.emdStats.meta.period} 화재 건수(모든 종류) · 이름이 연결된 기록 ${Math.round((MS.emdCover || 0) * 100)}%`; };
   const b = m.getBounds(), w = b.getWest(), e = b.getEast(), so = b.getSouth(), n = b.getNorth();
@@ -395,19 +476,20 @@ function refreshEmd() {
   if (!MS.emdRenderer) MS.emdRenderer = L.canvas({ padding: 0.3 });
   if (MS.emdLayer) m.removeLayer(MS.emdLayer);
   MS.emdLayer = L.geoJSON(vis, { renderer: MS.emdRenderer, style: f => MS.emdStats && MS.emdBreaks ? Object.assign({}, EMD_STYLE, { fillOpacity: .55, fillColor: f._fire ? classColor(f._fire.n, MS.emdBreaks) : "#e3e8ec" }) : EMD_STYLE, smoothFactor: 1.2, onEachFeature: (f, l) => l.bindTooltip(() => emdTipHtml(f), { sticky: true }) }).addTo(m);
-  emdNote();
+  emdNote(); updateLegend();
 }
-function sggRows() { return MS.kstats[MS.kind].rows; }
+function sggRows() { return mapStats()?.rows ?? {}; }
 function sggBreaksNow() { const [, fn, minN] = metricFn(); return classBreaks(Object.values(sggRows()).filter(r => r.n >= minN).map(fn)); }
 function sggStyle(f) {
   const r = sggRows()[sggKey(f)], [, fn, minN] = metricFn();
-  if (!MS.sggBreaks || MS.sggBreaksFor !== MS.kind + MS.metric) { MS.sggBreaks = sggBreaksNow(); MS.sggBreaksFor = MS.kind + MS.metric; }
-  return { color: "#4a5b69", weight: 1, fillOpacity: MS.map && MS.map.getZoom() >= 11 ? .5 : .8, fillColor: !r || r.n < minN ? "#e3e8ec" : classColor(fn(r), MS.sggBreaks) };
+  const key = statKey(MS.kind, MS.year) + MS.metric;
+  if (!MS.sggBreaks || MS.sggBreaksFor !== key) { MS.sggBreaks = sggBreaksNow(); MS.sggBreaksFor = key; }
+  return { color: "#4a5b69", weight: 1, fillOpacity: MS.map && MS.map.getZoom() >= 11 ? .5 : .8, fillColor: !r || r.n < minN || (MS.metric === "pop" && !r.pop) ? "#e3e8ec" : classColor(fn(r), MS.sggBreaks) };
 }
 function sggTip(f) {
-  const r = sggRows()[sggKey(f)], p = f.properties, m = MS.kstats[MS.kind].meta;
-  if (!r) return `<b>${esc(p.name)}</b><br>${esc(m.label)} 기록 없음`;
-  return `<b>${esc(sggKey(f).replace("|", " "))}</b><br>${esc(m.label)} ${fmt(r.n)}건 (인구 ${fmt(r.pop)}명, 10만 명당 연 ${(r.n / m.years / r.pop * 1e5).toFixed(1)}건)<br>인명피해 ${pct(r.cas / r.n)}<br>${esc(m.big)} ${pct(r.big / r.n)}${r.n < 30 ? "<br><span class='muted'>30건 미만: 비율은 참고용</span>" : ""}`;
+  const r = sggRows()[sggKey(f)], p = f.properties, m = mapStats().meta;
+  if (!r) return `<b>${esc(p.name)}</b><br>${esc(m.period)}년 ${esc(m.label)} 기록 없음`;
+  return `<b>${esc(sggKey(f).replace("|", " "))}</b><br>${esc(m.period)}년 ${esc(m.label)} ${fmt(r.n)}건${r.pop ? ` (인구 10만 명당 ${(r.n / r.pop * 1e5).toFixed(1)}건)` : ""}<br>인명피해 ${pct(r.cas / r.n)}<br>${esc(m.big)} ${pct(r.big / r.n)}${r.n < 30 ? "<br><span class='muted'>30건 미만: 비율은 참고용</span>" : ""}`;
 }
 function focusKorea() { MS.sgg = null; markSido(null); if (MS.map) MS.map.flyTo([36.3, 127.8], 7); }
 
@@ -466,7 +548,7 @@ function syncOverviewNow() {
   if (MS.sggLayer && wantSgg && MS.sggOp !== (z >= 11)) { MS.sggOp = z >= 11; MS.sggLayer.setStyle(sggStyle); }
   if (MS.statsErr) { const t = $("#maptip"); if (t) t.textContent = MS.statsErr; }
   if (wantSgg && MS.sggErr && !MS.sggLayer) { const t = $("#maptip"); if (t) t.textContent = "시군구 경계를 불러오지 못했습니다: " + MS.sggErr; }
-  MS.sggActive = wantSgg; if (MS.kstats[MS.kind]) { if (wantSgg) { MS.sggBreaks = sggBreaksNow(); MS.sggBreaksFor = MS.kind + MS.metric; } updateLegend(); }
+  MS.sggActive = wantSgg; if (mapStats()) { if (wantSgg) { MS.sggBreaks = sggBreaksNow(); MS.sggBreaksFor = statKey(MS.kind, MS.year) + MS.metric; } updateLegend(); }
 }
 async function esriPage(bbox, offset, signal) {
   const qs = new URLSearchParams({ where: "1=1", f: "geojson", geometryType: "esriGeometryEnvelope", geometry: bbox, inSR: "4326", outSR: "4326", spatialRel: "esriSpatialRelIntersects", outFields: ESRI_FIELDS, orderByFields: "objectid ASC", geometryPrecision: "6", resultRecordCount: String(BLD_PAGE), resultOffset: String(offset) });
@@ -622,7 +704,7 @@ async function restoreSelection(st) {
   if (!st) return;
   if (st.g) { const f = await findSgg(st.g); if (f) { await showSgg(f, { fit: !st.view }); } }
   else if (st.s) await selectSido(st.s);
-  if (st.view) MS.map.setView(st.view.c, st.view.z, { animate: false });
+  if (st.view && MS.map) MS.map.setView(st.view.c, st.view.z, { animate: false });
 }
 async function findSgg(key) { const geo = await getSggGeo(); return geo ? geo.features.find(f => sggKey(f) === key) || null : null; }
 async function showSgg(f, opt = {}) {
@@ -630,17 +712,18 @@ async function showSgg(f, opt = {}) {
   const key = sggKey(f), [sd, gn] = key.split("|");
   MS.sgg = key; MS.sido = sd; markSido(sd);
   const [b, w, n, gm] = await Promise.all([loadKind("building"), loadKind("wild"), loadKind("natural"), ensureGradeMap()]);
-  const rb = b.rows[key], rw = w.rows[key], rn = n.rows[key], g = gm[key];
-  const line = (label, r, meta) => `<tr><td>${label}</td><td class="n">${r ? fmt(r.n) + "건" : "-"}</td><td class="n">${r ? pct(r.cas / r.n) : "-"}</td><td class="n">${r ? pct(r.big / r.n) : "-"}</td></tr>`;
+  const rb = b.rows[key], rw = w.rows[key], rn = n.rows[key], g = gm[historicalSggKey(f)];
+  const active = { building: rb, wild: rw, natural: rn }[MS.kind];
+  const line = (label, r) => `<tr><td>${label}</td><td class="n">${r ? fmt(r.n) + "건" : "-"}</td><td class="n">${r ? pct(r.cas / r.n) : "-"}</td><td class="n">${r ? pct(r.big / r.n) : "-"}</td></tr>`;
   const grade = g ? `<div class="gradebox"><span class="gb g${g.grade}">${g.grade}등급</span><div><b>${GRADE_LABEL[g.grade]}</b> <span class="muted small">지역 화재 등급(추정) · 1=양호, 5=취약</span><div class="small muted">인구 10만 명당 건수는 전국 ${g.total}개 시군구 중 ${g.rateRank}위(많은 순)입니다. 소방 공식 등급이 아니라 연구팀의 추정이며, 건물 하나가 아니라 동네 평균입니다.</div></div></div>` : `<div class="small muted">${MS.statsErr ? esc(MS.statsErr) : "이 시군구는 건축·구조물 화재 기록이 없어 등급을 매기지 못했습니다."}</div>`;
   const box = document.createElement("div");
   box.innerHTML = `<button class="btn" id="backAll">‹ 전국 보기</button>
   <div class="eyebrow" style="margin-top:10px">${esc(sd)}</div><h2 style="margin:2px 0 8px">${esc(gn)}</h2>
-  <div class="hero-card"><div class="muted small" style="color:#cfe0ee">건축·구조물 화재 · ${esc(b.meta.period)}</div><div class="big">${rb ? fmt(rb.n) : "-"}<small style="font-size:18px"> 건</small></div>
-   <div class="row"><span>인구 ${rb && rb.pop ? fmt(rb.pop) + "명" : "-"}</span><span>10만 명당 연 ${rb && rb.pop ? (rb.n / b.meta.years / rb.pop * 1e5).toFixed(1) : "-"}건</span></div></div>
+  <div class="hero-card"><div class="muted small" style="color:#cfe0ee">${MS.year}년 ${esc(mapStats().meta.label)}</div><div class="big">${active ? fmt(active.n) : "-"}<small style="font-size:18px"> 건</small></div>
+   <div class="row"><span>인구 ${active?.pop ? fmt(active.pop) + "명" : "-"}</span><span>10만 명당 ${active?.pop ? (active.n / active.pop * 1e5).toFixed(1) : "-"}건</span></div></div>
   ${grade}
   ${shareBar()}
-  <b>화재 종류별 비교</b>
+  <b>${MS.year}년 화재 종류별 비교</b>
   <table class="small"><tr><th>종류</th><th class="n">건수</th><th class="n">인명피해</th><th class="n">크게 번진 비율</th></tr>${line("건축·구조물", rb)}${line("산불(임야)", rw)}${line("자연적 요인", rn)}</table>
   <div class="small muted">인명피해는 사망·부상이 있었던 화재의 비율, 크게 번진 비율은 건축·구조물은 소실 100㎡ 이상, 산불·자연 요인은 진화 60분 이상입니다. 건수가 30건 미만이면 비율은 참고용입니다.</div>
   <b style="display:block;margin-top:10px">더 알아보기</b>
@@ -659,7 +742,7 @@ async function presSteps() {
   const topG = rows.filter(([k]) => k.startsWith(top + "|")).sort((x, y) => y[1].n - x[1].n)[0][0];
   return [
     { kind: "building", metric: "n", act: "home", text: "전국 시도별 건축·구조물 화재 건수입니다. 색이 진할수록 불이 많이 났습니다. 다만 인구가 많은 곳이 많아 보이는 것이 당연합니다." },
-    { kind: "building", metric: "pop", act: "home", text: "인구 10만 명당 연평균 건수로 바꾸면 순위가 달라집니다. 인구 차이를 빼고 비교한 값입니다." },
+    { kind: "building", metric: "pop", act: "home", text: "선택한 해의 인구 10만 명당 건수로 바꾸면 순위가 달라집니다. 인구 기준은 2025년 12월 주민등록 인구입니다." },
     { kind: "building", metric: "cas", act: "home", text: "인명피해 비율입니다. 불이 난 건 중 사망·부상이 있었던 비율로, 건수와는 다른 지역이 두드러집니다." },
     { kind: "building", metric: "big", act: "home", text: "크게 번진 화재(소실 100㎡ 이상)의 비율입니다." },
     { kind: "building", metric: "n", act: "sido", sido: top, text: `화재 건수가 가장 많은 시도는 ${top}입니다. 왼쪽에서 시군구별 건수, 장소와 원인 분포를 볼 수 있습니다.` },
@@ -719,7 +802,7 @@ function mixBlock(r) {
    표본이 작은 시군구는 전국 평균 쪽으로 보정(건수 30건 분량)해 우연히 높아 보이는 것을 줄인다. 1등급=양호, 5등급=취약. */
 const GRADE_LABEL = ["", "양호", "다소 양호", "보통", "다소 취약", "취약"];
 async function ensureGradeMap() {
-  const k = await loadKind("building");
+  const k = await loadKind("building", null);
   if (MS.gradeMap && MS.gradeFor === k) return MS.gradeMap;
   const ent = Object.entries(k.rows).filter(([, r]) => r.pop > 0 && r.n > 0), yrs = k.meta.years;
   if (!ent.length) return (MS.gradeMap = {});
@@ -737,7 +820,7 @@ async function regionGradeFor(lng, lat) {
   const geo = await getSggGeo(); if (!geo) return null;
   MS.sggGeoSync = geo;
   const f = sggAt(lng, lat); if (!f) return null;
-  const key = sggKey(f), gm = await ensureGradeMap(), k = MS.kstats.building, g = gm[key];
+  const key = sggKey(f), gm = await ensureGradeMap(), k = MS.kstats[statKey("building", null)], g = gm[historicalSggKey(f)];
   return g ? Object.assign({ name: key.replace("|", " "), years: k.meta.years }, g) : { name: key.replace("|", " "), none: true };
 }
 function gradeRow(rg) {
@@ -760,17 +843,27 @@ function showReport(r, head = "", rg, em) {
   const pane = $("#reportPane"); pane.hidden = false; $(".mapkind")?.classList.add("collapsed");
   const pr = r.priority, ev = r.evidence, sp = r.spread, sim = r.similar, nat = r.national;
   const rate = (o, k) => o ? `${pct(o[k].rate)} <span class="muted small">(${pct(o[k].lo)}~${pct(o[k].hi)})</span>` : "-";
+  const confirmed = r.physical.items.filter(item => item.pts != null);
+  const gradeCard = pr.grade == null
+    ? `<div class="score"><div><b>종합 등급 · 판정 보류</b>
+      <div class="small muted">확인된 항목 ${confirmed.length}/${r.physical.items.length}개 · ${pr.evidence_ready ? "보정 통과 규칙 있음" : "종합 점수에 쓸 규칙 없음"}</div>
+      ${confirmed.length ? `<ul class="score-items">${confirmed.map(item => `<li>${esc(item.name)} ${item.pts}/${item.max}점</li>`).join("")}</ul>` : ""}
+      ${pr.missing_physical.length ? `<div class="small"><b>추가 확인</b> · ${esc(pr.missing_physical.join(" · "))}</div>` : ""}
+      ${pr.evidence_needed ? `<div class="small">${esc(pr.evidence_needed)}</div>` : ""}</div></div>`
+    : `<div class="score"><div class="g">${pr.grade}</div><div style="flex:1"><b>점검 우선순위 · ${esc(pr.label)}</b>
+      <div class="bar"><i style="width:${pr.percent * 100}%"></i></div>
+      <div class="small">${pr.total}/100점 · 재산피해 규칙 ${ev.points}/60점 + 현장 점검 항목 ${r.physical.points}/40점</div>
+      <div class="small muted">연구용 현장 점검 지표 · 두 점수의 산정 기준은 아래에서 확인할 수 있습니다.</div></div></div>`;
   pane.innerHTML = `<div class="rphead" style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:18px">건물 조건 리포트</b><span><button class="btn noprint" onclick="window.print()">인쇄</button> <button class="x" id="rclose">×</button></span></div>
   ${head}
   <div class="muted small">입력: ${esc(r.item_set.join(" · ") || "없음")}${r.input.approval_year ? " · 사용승인 " + esc(r.input.approval_year) : ""}</div>
-  <div class="sec"><div class="score"><div class="g">${pr.grade ?? "—"}</div><div style="flex:1"><b>점검 우선순위: ${esc(pr.label)}</b> <span class="muted small">(1 낮음 ~ 5 매우 높음) · 어느 건물을 먼저 살펴볼지 정하는 순서이며, 화재 확률이나 인명피해 예측이 아닙니다</span>
-   ${pr.percent != null ? `<div class="bar"><i style="width:${pr.percent * 100}%"></i></div><div class="small muted">${pr.total}점 / 평가 가능 ${pr.available_max}점${pr.available_max < 50 ? " — 입력된 조건이 적어 등급의 신뢰도가 낮습니다. 조건을 더 고르거나 지도에서 건물을 선택하세요." : ""}</div>` : `<div class="small">${esc(pr.reason || "")}</div>`}</div></div></div>
-  <div class="sec"><h3>위험을 보는 방법 <span class="muted small">서로 단위가 달라 합치지 않고 나란히 보여 드립니다</span></h3>
+  <div class="sec">${gradeCard}</div>
+  <div class="sec"><h3>건물 조건과 참고 통계</h3>
    <table><tr><th>방법</th><th>이 건물 결과</th><th>무슨 뜻인가요?</th></tr>
    <tr><td>① 주변 건물 밀집도</td><td>${r.input.density ? esc(r.input.density) : "미입력"}</td><td class="small muted">${r.input.density ? "불이 옆 건물로 번지기 쉬운 정도입니다. 반경 30m 안에 이웃 건물이 8개 이상이면 높음, 3개 이상이면 보통, 그 미만이면 낮음입니다." : "건물을 지도에서 선택하면 주변 건물 수로 계산됩니다."}</td></tr>
    ${gradeRow(rg)}
    ${emdRow(em)}
-   <tr><td>③ 과거 화재 기록 패턴</td><td>${ev.rule ? `${esc(SHORT[ev.rule.outcome])} 평균의 ${num(ev.rule.test_rr)}배` : ev.state === "단일 조건" ? `장소 근거 ${ev.points}점` : "근거 없음"}</td><td class="small muted">${ev.rule ? `${esc(ev.rule.items.join(" + "))} 조건이 함께 있을 때 해당 피해가 전체 평균의 몇 배였는지를 2021~2024년 기록으로 찾고, 2025년 기록으로 다시 확인한 규칙입니다(PCY 알고리즘).` : `${esc(ev.state)} — 비슷한 조건의 기록이 없거나 부족하다는 뜻이며, 위험이 낮다는 뜻은 아닙니다.`}${sim ? ` 비교한 화재 ${fmt(sim.n)}건.` : ""}</td></tr></table></div>
+   <tr><td>③ 과거 화재 기록 패턴</td><td>${ev.rule ? `${esc(SHORT[ev.rule.outcome])}<br><b>조합 있음 ${pct(ev.rule.test_rate_with)}</b><br>조합 없음 ${pct(ev.rule.test_rate_without)}` : ev.state === "단일 조건" ? `장소 근거 ${ev.points}점` : "근거 없음"}</td><td class="small muted">${ev.rule ? `${r.validation_basis.test_year}년 이미 발생한 화재 기록 내 비교입니다. ${esc(ev.rule.items.join(" + "))} 조합이 있었던 화재의 피해 비율은 조합이 없었던 화재의 ${num(ev.rule.test_rr)}배였습니다. 이 비율은 개별 건물의 화재 발생 확률을 추정하지 않습니다.` : `${esc(ev.state)} — 비슷한 조건의 기록이 없거나 부족하다는 뜻이며, 위험이 낮다는 뜻은 아닙니다.`}</td></tr></table></div>
    <details class="more"><summary>화재 통계 자세히 <span class="muted small">같은 용도 통계 · 급수 · 확대 위험</span></summary>
   <div class="sec"><h3>유사 용도 화재 통계 (2021~2025, ${esc(r.input.place || "전체 장소")})</h3>
    ${sim ? `<div class="kcards">${["casualty", "heavy_prop", "large_burn", "long_supp"].map(k => { const d = sim[k].rate - nat[k].rate; return `<div class="kc"><div class="muted small">${SHORT[k]}</div><div class="kn" style="color:${k === "casualty" ? "#c8664a" : "#0e5e55"}">${pct(sim[k].rate)}</div><div class="small muted">신뢰구간 ${pct(sim[k].lo)}~${pct(sim[k].hi)}</div><div class="small">전국 ${pct(nat[k].rate)} 대비 ${tag((d >= 0 ? "+" : "") + (d * 100).toFixed(1) + "%p", sim[k].lo > nat[k].rate ? "t-bad" : sim[k].hi < nat[k].rate ? "t-ok" : "t-gray")}</div></div>`; }).join("")}</div>
@@ -780,12 +873,13 @@ function showReport(r, head = "", rg, em) {
   <div class="sec"><h3>확대 위험</h3>${sp ? `<div class="small">${esc(sp.scope)}: 소실면적 100㎡ 이상 ${pct(sp.rate)} (${sp.k}/${fmt(sp.n)}건, ${pct(sp.lo)}~${pct(sp.hi)}) — ${tag(sp.verdict, sp.verdict.includes("높음") ? "t-bad" : sp.verdict.includes("보류") ? "t-gray" : "t-blue")}</div><div class="small muted">소실면적은 확대 위험의 대리 지표이며 인접 건물로의 번짐을 직접 뜻하지 않습니다.</div>` : "<div class='small'>장소를 선택하면 표시됩니다.</div>"}</div>
    </details>
    <details class="more"><summary>근거 점수와 규칙 자세히 <span class="muted small">점수 계산 · PCY 규칙 · 점검 항목</span></summary>
+  <div class="sec small"><b>종합 등급 산정 기준</b> · 2025년 본페로니 보정을 통과한 대형 재산피해 조합과 물리·공간 4항목을 모두 갖추면 100점으로 계산합니다. 1등급 15점 미만, 2등급 15점 이상, 3등급 30점 이상, 4등급 50점 이상, 5등급 70점 이상입니다.</div>
   <div class="sec"><h3>근거 점수 (최대 60) <span class="lab-chip">${esc(ev.state)}</span></h3>
-   ${ev.rule ? `<div class="small">${esc(ev.rule.items.join(" + "))} → ${esc(SHORT[ev.rule.outcome])} · 훈련 ${num(ev.rule.train_rr)}배 / 검증 ${num(ev.rule.test_rr)}배 → <b>${ev.points}점</b></div><div class="small muted">${esc(ev.formula)}</div>` :
+   ${ev.rule ? `<div class="small">${esc(ev.rule.items.join(" + "))} → ${esc(SHORT[ev.rule.outcome])} · 훈련 ${num(ev.rule.train_rr)}배 / 검증 ${num(ev.rule.test_rr)}배 → <b>${ev.points}점</b> · 본페로니 보정 통과</div><div class="small muted">${esc(ev.formula)}</div>` :
      ev.state === "단일 조건" && r.single ? `<div class="small">조건이 장소 하나뿐이라 조합 규칙은 못 맞춥니다. 대신 <b>${esc(r.single.place)}</b> 화재가 다른 장소보다 피해가 많았는지를 훈련(2021~2024)과 검증(2025) 모두에서 확인했습니다. → <b>${ev.points}점</b> (최대 ${ev.max})</div>
        <table style="margin-top:6px"><tr><th>결과</th><th class="n">훈련 배수</th><th class="n">검증 배수</th></tr>${r.single.rows.map(x => `<tr><td>${SHORT[x.outcome]}</td><td class="n">${num(x.train_rr)}${x.train_lo > 1 ? " ▲" : ""}</td><td class="n">${num(x.test_rr)}${x.test_lo > 1 ? " ▲" : ""}</td></tr>`).join("")}</table>
        <div class="small muted">▲ = 95% 신뢰구간 하한이 1 초과. 조합 규칙보다 약한 근거라 점수 상한을 30점으로 둡니다. 조건(시간대·계절·구조 등)을 더 고르면 조합 규칙으로 계산합니다.</div>` :
-     `<div class="small">${ev.state === "자료 부족" ? "조건이 2개 미만이라 규칙을 맞춰 볼 수 없습니다(조건 부족과 '규칙 없음'은 다릅니다)." : ev.state === "매칭 없음" ? "입력 조건과 맞는 규칙이 없습니다. 위험이 낮다는 뜻이 아니라 근거가 없다는 뜻입니다." : "맞는 규칙이 있었지만 검증 연도에서 재현되지 않았습니다."}</div>`}</div>
+     `<div class="small">${esc(pr.evidence_needed || "")}</div>`}</div>
   <div class="sec"><h3>맞는 PCY 규칙 (${r.matched_rules.length}개 중 상위)</h3>${r.matched_rules.length ? `<div class="tw" style="max-height:240px"><table><tr><th>조건</th><th>결과</th><th class="n">훈련</th><th class="n">검증</th><th class="n">같은 용도 안</th><th>판정</th></tr>${r.matched_rules.slice(0, 10).map(m => `<tr><td>${esc(m.items.join(" + "))}</td><td>${SHORT[m.outcome]}</td><td class="n">${num(m.train_rr)}</td><td class="n">${num(m.test_rr)}</td><td class="n">${withinCell(m.within)}</td><td>${tag(m.test_status)}</td></tr>`).join("")}</table></div>` : `<div class="small muted">없음</div>`}
    ${r.conditional_rules.length ? `<div class="small muted" style="margin-top:6px">발화 후에야 알 수 있는 조건과 결합되는 규칙(참고): ${r.conditional_rules.slice(0, 4).map(m => esc(m.items.join(" + "))).join(" / ")}</div>` : ""}</div>
   <div class="sec"><h3>물리·공간 항목 (최대 40, 입력한 항목만 반영)</h3><table>${r.physical.items.map(i => `<tr><td>${esc(i.name)}</td><td class="n">${i.pts == null ? "평가 불가" : i.pts + " / " + i.max}</td><td class="muted small">${esc(i.basis)}</td></tr>`).join("")}</table></div>

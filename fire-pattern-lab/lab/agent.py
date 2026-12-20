@@ -91,7 +91,8 @@ def ask(q: str) -> dict:
                "자연적 요인(낙뢰 등)은 임야 화재 중 매우 적습니다. 자세한 내용은 '산불·자연화재' 페이지를 보세요."]
         return {"ok": True, "answer": "\n".join(txt), "applied": {"years": "2020~2025", "place": "임야", "sido": "전국"}, "action": "wildfire"}
     places = data.get()["places"]
-    year = next((int(y) for y in re.findall(r"20\d\d", q) if 2021 <= int(y) <= 2025), None)
+    requested_years = [int(y) for y in re.findall(r"\b20\d\d(?=년|\b)", q)]
+    year = next((y for y in requested_years if 2021 <= y <= 2025), None)
     sido = next((full for k, full in SIDO_ALIAS.items() if k in q), None)
     place = next((p for p in places if p in q), None) or next((v for k, v in PLACE_ALIAS.items() if k in q), None)
     outcome = next((o for o, kws in OUTCOME_KW if any(k in q for k in kws)), None)
@@ -110,17 +111,23 @@ def ask(q: str) -> dict:
     yrs = [year] if year else list(range(2021, 2026))
 
     if wants_validate:
+        if requested_years and year is None:
+            return {"ok": False, "answer": "검증 연도는 2022~2025년 중에서 골라 주세요."}
         ty = year or 2025
-        v = mining.validate(ty, place or "전체", None, 0.01, "full", 1024)
+        applied["years"] = f"{ty}년 검증"
+        params = {"test_year": ty, "place": place or "전체", "sido": sido, "outcomes": outcome}
+        v = mining.validate(ty, params["place"], [outcome] if outcome else None, sido=sido)
         if "error" in v:
             return {"ok": False, "answer": v["error"], "applied": applied}
         sm = v["summary"].get("by_outcome", {})
-        lines = [f"{ty}년 검증: {v['train_years'][0]}~{v['train_years'][1]}년 자료로 후보 규칙 {v['n_candidate_rules']}개를 찾고 {ty}년 화재에서 확인했습니다."]
+        scope = f"{applied['sido']} · {applied['place']} · {applied['outcome'] or '전체 피해 유형'}"
+        lines = [f"{scope}", f"{ty}년 검증: {v['train_years'][0]}~{v['train_years'][1]}년 화재 {v['n_train']:,}건에서 후보 규칙 {v['n_candidate_rules']}개를 찾고, {ty}년 화재 {v['n_test']:,}건에서 확인했습니다."]
         for k, c in sm.items():
             lines.append(f"- {data.OUTCOMES[k]}: " + ", ".join(f"{a} {n}개" for a, n in c.items()))
-        applied["place"] = place or "전체 장소"
+        if not sm:
+            lines.append("선택한 범위에서 검증할 후보 규칙이 없었습니다.")
         return {"ok": True, "answer": "\n".join(lines), "applied": applied, "action": "validate",
-                "params": {"test_year": ty, "place": place or "전체"}}
+                "params": params}
 
     if wants_rare:
         r = A.a_rare(yrs, place or "전체", sido=sido)

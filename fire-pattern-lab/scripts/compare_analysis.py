@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import numpy as np  # noqa: E402
+from scipy.stats import spearmanr  # noqa: E402
 
 from lab import data, mining, scorecheck, server  # noqa: E402
 
@@ -24,8 +25,7 @@ OUT.mkdir(exist_ok=True)
 
 
 def spearman(x, y):
-    rx = np.argsort(np.argsort(x)); ry = np.argsort(np.argsort(y))
-    return float(np.corrcoef(rx, ry)[0, 1])
+    return float(spearmanr(x, y).statistic)
 
 
 def A_pcy():

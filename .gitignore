@@ -1,0 +1,5 @@
+.env
+/fire-pattern-lab/out/
+/fire-pattern-lab/data/emd_cache/
+/fire-pattern-lab/data/emd_fire.json
+__pycache__/

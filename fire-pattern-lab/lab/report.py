@@ -1,8 +1,9 @@
 """건물(조건) 리포트: 유사 용도 화재 통계 + 검증된 PCY 규칙 매칭 + 점검 우선순위 지표.
 
 점검 우선순위 지표는 연구팀이 정한 지표다(공식 화재안전 진단 등급이 아니다).
- - 근거 점수 0~60: 2021~2024 자료로 찾고 2025년에 재현된 규칙의 상대위험도
- - 물리·공간 점수 0~40: 입력된 항목만 반영. 모르는 항목은 점수에서 빼고 '평가 불가'로 표시한다.
+ - 근거 점수 0~60: 2025년 본페로니 보정을 통과한 대형 재산피해 조합의 상대위험도
+ - 물리·공간 점수 0~40: 노후도, 밀집도, 화기 취급 업소, 소방시설
+ - 두 종류의 근거를 모두 확보한 경우에만 100점 기준으로 종합 등급을 표시한다.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from . import data, mining
 _lock = threading.Lock()
 _book: dict = {}
 
-NEG_OUTCOMES = ("casualty", "heavy_prop", "large_burn")  # 점수에 쓰는 피해 결과(장기 진화는 제외)
+NEG_OUTCOMES = ("casualty", "heavy_prop", "large_burn")  # 연구 화면의 근거 점수 비교에 쓰는 결과
 KNOWN_GROUPS = {"장소", "구조", "시간대", "계절", "층", "바람", "습도"}
 
 # 점검 항목 사전: 연구팀이 분류한 것으로, 공식 진단 항목의 원문이 아니다.
@@ -77,12 +78,17 @@ def _item_set(p: dict) -> tuple[set[str], list[str]]:
 def _physical(p: dict) -> dict:
     pts, avail, notes = 0, 0, []
     yr = p.get("approval_year")
-    if yr:
-        age = datetime.now().year - int(yr)
+    current_year = datetime.now().year
+    try:
+        approval_year = int(yr)
+    except (TypeError, ValueError):
+        approval_year = 0
+    if 1900 <= approval_year <= current_year:
+        age = current_year - approval_year
         v = 14 if age >= 40 else 10 if age >= 30 else 6 if age >= 20 else 3 if age >= 10 else 0
         pts += v; avail += 14; notes.append({"name": "건축물 노후도", "pts": v, "max": 14, "basis": f"사용승인 {age}년 경과"})
     else:
-        notes.append({"name": "건축물 노후도", "pts": None, "max": 14, "basis": "자료 없음"})
+        notes.append({"name": "건축물 노후도", "pts": None, "max": 14, "basis": f"사용승인 연도 {1900}~{current_year} 입력 필요" if yr else "자료 없음"})
     dens = p.get("density")
     if dens in ("낮음", "보통", "높음"):
         v = {"낮음": 0, "보통": 5, "높음": 10}[dens]
@@ -261,6 +267,7 @@ def build(p: dict) -> dict:
         row = {"items": r["items"], "outcome": r["outcome"], "outcome_label": data.OUTCOMES[r["outcome"]],
                "ratio": r["ratio"], "train_rr": r["train_rr"], "train_total": r["train_total"],
                "test_status": t["status"], "test_rr": t["rr"], "test_n": t["n_with"],
+               "test_status_bonferroni": t["status_bonferroni"],
                "test_rate_with": t["rate_with"], "test_rate_without": t["rate_without"],
                "within": r.get("within")}
         if ina and inc:
@@ -279,7 +286,7 @@ def build(p: dict) -> dict:
 
     # 4) 근거 점수
     evid_pts, evid_state, evid_rule = 0.0, "", None
-    usable = [r for r in matched if r["test_status"] == "재현" and r["outcome"] in NEG_OUTCOMES]
+    usable = [r for r in matched if r["outcome"] == "heavy_prop" and r["test_status_bonferroni"] == "재현"]
     if len(known) < 2 and single and single.get("points") is not None:
         evid_pts, evid_state = single["points"], "단일 조건"
     elif len(known) < 2:
@@ -293,16 +300,23 @@ def build(p: dict) -> dict:
         evid_state, evid_rule = "산출", best
 
     phys = _physical(p)
-    evid_avail = 60 if evid_state in ("산출", "매칭 없음", "검증 미통과") else (SINGLE_MAX if evid_state == "단일 조건" else 0)
-    avail = evid_avail + phys["available_max"]
-    total = evid_pts + phys["points"]
-    if avail == 0:
-        priority = {"grade": None, "label": "판정 보류", "percent": None,
-                    "reason": "점수를 계산할 조건이 부족합니다. 장소·구조·시간대 중 2개 이상 또는 물리·공간 항목을 입력하세요."}
-    else:
-        pct = total / avail
+    missing = [item["name"] for item in phys["items"] if item["pts"] is None]
+    evidence_ready = evid_rule is not None
+    if evidence_ready and not missing:
+        total = evid_pts + phys["points"]
+        pct = total / 100
         gd, lab = _grade(pct)
-        priority = {"grade": gd, "label": lab, "percent": round(pct, 3)}
+        priority = {"grade": gd, "label": lab, "percent": round(pct, 3), "total": round(total, 1), "available_max": 100}
+    else:
+        priority = {"grade": None, "label": "판정 보류", "percent": None, "total": None, "available_max": None}
+    priority.update({
+        "missing_physical": missing,
+        "evidence_ready": evidence_ready,
+        "evidence_needed": None if evidence_ready else (
+            "장소·구조·시간대 등 아는 조건을 두 가지 이상 선택해 주세요." if len(known) < 2 else
+            "입력한 조합과 일치하는 대형 재산피해 규칙 중 2025년 본페로니 보정을 통과한 규칙이 없습니다."
+        ),
+    })
     # 5) 점검 항목
     checks, seen = [], set()
     cand_items = list(items)
@@ -322,7 +336,7 @@ def build(p: dict) -> dict:
         "evidence": {"state": evid_state, "points": round(evid_pts, 1), "max": SINGLE_MAX if evid_state == "단일 조건" else 60,
                      "rule": evid_rule, "formula": ("30 × min(1, ln(상대위험도)/ln(4)) · 장소 하나만 아는 경우의 약한 근거(훈련·검증 모두 신뢰구간 하한 > 1인 결과 중 낮은 값)" if evid_state == "단일 조건" else "60 × min(1, ln(상대위험도)/ln(8)) · 훈련·검증 중 낮은 값 사용")},
         "physical": phys,
-        "priority": {**priority, "total": round(total, 1), "available_max": avail},
+        "priority": priority,
         "checks": checks,
         "validation_basis": {"train_years": book.get("train_years"), "test_year": book.get("test_year"),
                              "prop_threshold": thr},

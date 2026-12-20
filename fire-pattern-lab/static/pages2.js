@@ -94,7 +94,7 @@ async function pageRanking(root) {
   };
   const draw = async () => {
     const kind = $("#rk").value, m = $("#rm").value;
-    const k = await loadKind(kind); if (!$("#rtab")) return;
+    const k = await loadKind(kind, null); if (!$("#rtab")) return;
     const gm = kind === "building" ? await ensureGradeMap() : {};
     if (!$("#rtab")) return;
     const yrs = k.meta.years, sidos = [...new Set(Object.keys(k.rows).map(x => x.split("|")[0]))].sort();

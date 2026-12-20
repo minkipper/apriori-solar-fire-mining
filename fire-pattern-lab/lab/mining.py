@@ -230,11 +230,11 @@ def within_place(test_rows: np.ndarray, rules: list[dict], thr: float, features:
 
 def validate(test_year: int, place: str = "전체", outcomes: list[str] | None = None,
              min_support: float = 0.01, features: str = "full", n_buckets: int = 1024,
-             first_year: int = 2021) -> dict:
+             first_year: int = 2021, *, sido: str | None = None) -> dict:
     """test_year 이전 자료로만 규칙·피해 기준금액을 정하고, test_year 화재에서 실제 피해율을 비교한다."""
     outcomes = outcomes or list(data.OUTCOMES)
-    train = data.subset(range(first_year, test_year), place)
-    test = data.subset([test_year], place)
+    train = data.subset(range(first_year, test_year), place, sido)
+    test = data.subset([test_year], place, sido)
     if len(train) < 200 or len(test) < 50:
         return {"error": "선택한 범위의 화재 건수가 너무 적습니다."}
     thr = data.prop_p95(train)
