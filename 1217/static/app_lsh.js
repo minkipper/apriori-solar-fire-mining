@@ -26,6 +26,9 @@
   const PCY_LOG_COEF = 23.0;
   // 향상도(Lift) = P(피해 | 조건 쌍) / P(피해). 예전 규칙 파일에는 없어서 비율 배수로 대신한다.
   const ruleLift = (r) => Number(r.max_lift ?? r.max_ratio);
+  // 피해 종류별 향상도 (재산피해 모드 = lift_prop, 인명피해 모드 = lift_cas)
+  const ruleLiftFor = (r, mode) =>
+    mode === "casualty" ? Number(r.lift_cas ?? r.ratio_cas ?? 0) : Number(r.lift_prop ?? r.ratio_prop ?? 0);
 
   const BASEMAPS = {
     vworld_base: {
@@ -213,6 +216,26 @@
     matched.sort((a, b) => ruleLift(b) - ruleLift(a) || b.total_fires - a.total_fires);
     state.pcyCache.set(cacheKey, matched);
     return matched;
+  }
+
+  function getDisplayRulesForMode(matchedRules) {
+    if (!matchedRules || matchedRules.length === 0) return [];
+    if (state.riskMode === "casualty") {
+      return matchedRules
+        .filter((r) => r.primary_target === "인명피해" || ruleLiftFor(r, "casualty") >= 1.15)
+        .sort(
+          (a, b) =>
+            ruleLiftFor(b, "casualty") - ruleLiftFor(a, "casualty") ||
+            (b.count_cas || 0) - (a.count_cas || 0)
+        );
+    }
+    return matchedRules
+      .filter((r) => r.primary_target === "대형 재산피해" || ruleLiftFor(r, "property") >= 1.15)
+      .sort(
+        (a, b) =>
+          ruleLiftFor(b, "property") - ruleLiftFor(a, "property") ||
+          (b.count_prop || 0) - (a.count_prop || 0)
+      );
   }
 
   function computeWeatherDelta(props) {
@@ -613,10 +636,10 @@
         humidity: state.humidity,
         wind: state.wind,
       },
-      matched_rules: ev.matchedRules.slice(0, 3).map((r) => ({
+      matched_rules: getDisplayRulesForMode(ev.matchedRules).slice(0, 3).map((r) => ({
         items: r.items,
-        primary_target: r.primary_target,
-        max_lift: ruleLift(r),
+        primary_target: state.riskMode === "casualty" ? "인명피해" : "대형 재산피해",
+        max_lift: ruleLiftFor(r, state.riskMode),
         top_cause: r.top_cause,
         top_spread: r.top_spread,
       })),
@@ -704,7 +727,7 @@
 
       let pcyReasonHtml = "";
       if (matchedRules.length === 0) {
-        pcyReasonHtml = "현재 건물 속성과 시간대·기상 조건에서 발동된 고위험 검증 규칙이 없어 <strong>0점</strong>이 반영되었습니다.";
+        pcyReasonHtml = "이 건물과 현재 시간·날씨 조건에 해당하는 과거 대형화재 패턴이 없어 <strong>0점</strong>이 반영되었습니다.";
       } else {
         const topRule = matchedRules[0];
         const topPair = topRule.items.map((it) => `<code>${escapeHtml(it)}</code>`).join(" + ");
@@ -712,38 +735,38 @@
         const overlapPts = matchedRules.length >= 3 ? 6 : matchedRules.length === 2 ? 3 : 0;
         const overlapText =
           overlapPts > 0
-            ? ` + 규칙 ${matchedRules.length}개 중첩 가점(<strong>+${overlapPts}점</strong>)`
-            : " (단일 규칙 발동, 중첩 가점 0점)";
-        const capNote = baseLogPts + overlapPts > 60 ? " → 최대 상한 60점 적용" : "";
+            ? `에 위험 패턴 ${matchedRules.length}개가 겹쳐 추가 <strong>+${overlapPts}점</strong>`
+            : " (추가 겹침 점수 없음)";
+        const capNote = baseLogPts + overlapPts > 60 ? " → 최대 60점으로 제한" : "";
         pcyReasonHtml =
-          `가장 위험한 발동 규칙인 ${topPair}의 피해 위험이 평균의 <strong>${ruleLift(topRule).toFixed(2)}배</strong>(향상도)여서 ` +
-          `향상도 환산 점수(<strong>${baseLogPts}점</strong>)${overlapText}${capNote}으로 총 <strong>${pcyBonus}점</strong>이 산출되었습니다.`;
+          `가장 위험한 조건 조합인 ${topPair}은 대형화재로 번진 비율이 평균의 <strong>${ruleLift(topRule).toFixed(2)}배</strong>라서 ` +
+          `기본 <strong>${baseLogPts}점</strong>${overlapText}${capNote}, 총 <strong>${pcyBonus}점</strong>이 반영되었습니다.`;
       }
 
       const weatherLine =
         weatherDelta !== 0
-          ? `<div class="sd-weather">실시간 기상 보정 (습도 ${state.humidity}% · 풍속 ${Number(state.wind).toFixed(1)}m/s): <strong>${weatherDelta > 0 ? "+" : ""}${weatherDelta}점</strong></div>`
+          ? `<div class="sd-weather">지금 날씨 반영 (습도 ${state.humidity}% · 바람 초속 ${Number(state.wind).toFixed(1)}m): <strong>${weatherDelta > 0 ? "+" : ""}${weatherDelta}점</strong></div>`
           : "";
 
       el.icScoreDetail.innerHTML = `
         <div class="sd-block">
           <div class="sd-head">
-            <span>물리 · 공간 실측 점수</span>
+            <span>건물 자체 환경 점수</span>
             <strong>${spatialBase} / 40점</strong>
           </div>
           <div class="sd-breakdown">
-            노후도: <strong>${scoreAge}점</strong><span class="sd-max">/10</span> ·
-            구조 가연성: <strong>${scoreStructure}점</strong><span class="sd-max">/10</span> ·
-            20m 인접 밀집도: <strong>${scoreSpread}점</strong><span class="sd-max">/8</span> ·
-            입점 화기업소: <strong>${scorePoi}점</strong><span class="sd-max">/12</span>
+            오래된 정도: <strong>${scoreAge}점</strong><span class="sd-max">/10</span> ·
+            불에 타기 쉬운 구조: <strong>${scoreStructure}점</strong><span class="sd-max">/10</span> ·
+            주변 20m 건물 밀집: <strong>${scoreSpread}점</strong><span class="sd-max">/8</span> ·
+            불 쓰는 가게: <strong>${scorePoi}점</strong><span class="sd-max">/12</span>
           </div>
           <div class="sd-sub">
-            ${p.built_year ? `준공 ${p.age}년 경과` : "준공연도 미기재"} · ${escapeHtml(p.structure || "-")}${p.has_real_struct === false ? " (추정)" : ""} · 외곽선 20m 내 ${p.neighbor_count_30m ?? 0}동 · 화기업소 ${p.fire_poi_count ?? 0}곳
+            ${p.built_year ? `지어진 지 ${p.age}년` : "준공연도 미기재"} · ${escapeHtml(p.structure || "-")}${p.has_real_struct === false ? " (추정)" : ""} · 20m 안 주변 건물 ${p.neighbor_count_30m ?? 0}동 · 불 쓰는 가게 ${p.fire_poi_count ?? 0}곳
           </div>
         </div>
         <div class="sd-block">
           <div class="sd-head">
-            <span>PCY 검증 규칙 점수</span>
+            <span>과거 대형화재 패턴 점수</span>
             <strong>${pcyBonus} / 60점</strong>
           </div>
           <div class="sd-pcy-reason">${pcyReasonHtml}</div>
@@ -755,15 +778,15 @@
         el.icScoreDetail.innerHTML = `
           <div class="sd-block">
             <div class="sd-head">
-              <span>인명피해 위험 점수 (결정 트리)</span>
+              <span>인명피해 위험 점수</span>
               <strong>${cardScore} / 100점</strong>
             </div>
             <div class="sd-pcy-reason">
-              이 건물과 현재 조건(${escapeHtml(state.timeItem)} · ${escapeHtml(state.seasonItem)} · ${escapeHtml(getHumidityBasketItem())})과 같은 과거 화재 <strong>${Number(casForCard.n).toLocaleString()}건</strong> 중
-              <strong>${Number(casForCard.pos).toLocaleString()}건</strong>(${(casForCard.rate * 100).toFixed(1)}%)에서 인명피해가 발생했습니다.
-              전체 평균(${basePctD}%) 대비 <strong>${casForCard.lift.toFixed(2)}배</strong> → 배수 ÷ ${CAS_MAX_LIFT.toFixed(1)}배 × 100 = <strong>${cardScore}점</strong>.
+              이 건물·시간·날씨(${escapeHtml(state.timeItem)} · ${escapeHtml(state.seasonItem)} · ${escapeHtml(getHumidityBasketItem())})와 비슷한 과거 화재 <strong>${Number(casForCard.n).toLocaleString()}건</strong> 중
+              <strong>${Number(casForCard.pos).toLocaleString()}건</strong>(${(casForCard.rate * 100).toFixed(1)}%)에서 사람이 다쳤습니다.
+              전체 평균(${basePctD}%)의 <strong>${casForCard.lift.toFixed(2)}배</strong>라서 <strong>${cardScore}점</strong>으로 계산했습니다. (평균의 ${CAS_MAX_LIFT.toFixed(1)}배 이상 = 100점)
             </div>
-            <div class="sd-sub">재산·종합 점수(${dynamicScore}점, ${dynamicGrade})와는 별개의 지표입니다. 물리·공간 점수·PCY 규칙 점수는 이 점수에 반영되지 않습니다.</div>
+            <div class="sd-sub">재산피해 점수(${dynamicScore}점, ${dynamicGrade})와는 따로 계산되는 인명피해 전용 점수입니다.</div>
           </div>
         `;
       }
@@ -816,21 +839,34 @@
       el.icPoiSection.classList.add("hidden");
     }
 
+    const isCasRuleMode = state.riskMode === "casualty";
+    const displayRules = getDisplayRulesForMode(matchedRules);
     el.icPcyRules.innerHTML = "";
-    if (matchedRules.length === 0) {
-      el.icPcyRules.innerHTML = '<p class="muted-note">현재 조건에서 본페로니 유의성 검증을 통과한 고위험 PCY(k=2) 패턴 미발동</p>';
+    if (displayRules.length === 0) {
+      el.icPcyRules.innerHTML = isCasRuleMode
+        ? '<p class="muted-note">현재 조건에서 본페로니 유의성 검증을 통과한 고위험 인명피해 PCY(k=2) 패턴 미발동</p>'
+        : '<p class="muted-note">현재 조건에서 본페로니 유의성 검증을 통과한 고위험 재산피해 PCY(k=2) 패턴 미발동</p>';
     } else {
-      matchedRules.slice(0, 3).forEach((rule) => {
+      displayRules.slice(0, 3).forEach((rule) => {
         const card = document.createElement("div");
         card.className = "pcy-rule-card";
         const tagsHtml = rule.items.map((item) => `<span class="pcy-tag">${item}</span>`).join("");
+        // 배수는 향상도: 이 조건일 때 피해 비율 ÷ 전체 건축물 화재의 피해 비율
+        const liftP = ruleLiftFor(rule, "property").toFixed(2);
+        const liftC = ruleLiftFor(rule, "casualty").toFixed(2);
+        const badgeLabel = isCasRuleMode
+          ? `인명피해 평균의 ${Number(liftC).toFixed(1)}배`
+          : `대형 재산피해 평균의 ${Number(liftP).toFixed(1)}배`;
+        const statsLine = isCasRuleMode
+          ? `소방청 ${rule.total_fires.toLocaleString()}건 중 인명피해 ${rule.count_cas}건(평균의 <strong>${liftC}배</strong>) · 대형재산 ${rule.count_prop}건(평균의 <strong>${liftP}배</strong>)`
+          : `소방청 ${rule.total_fires.toLocaleString()}건 중 대형재산 ${rule.count_prop}건(평균의 <strong>${liftP}배</strong>) · 인명피해 ${rule.count_cas}건(평균의 <strong>${liftC}배</strong>)`;
         card.innerHTML = `
           <div class="pcy-rule-top">
             <div class="pcy-tags">${tagsHtml}</div>
-            <span class="pcy-lift-badge" title="향상도: 이 조건 쌍일 때 피해 비율 ÷ 전체 건축물 화재의 피해 비율">${rule.primary_target} 평균의 ${ruleLift(rule).toFixed(1)}배</span>
+            <span class="pcy-lift-badge">${badgeLabel}</span>
           </div>
           <div class="pcy-stats-line">
-            소방청 ${rule.total_fires.toLocaleString()}건 중 대형재산 ${rule.count_prop}건(향상도 <strong>${rule.lift_prop ?? rule.ratio_prop}</strong>) · 인명피해 ${rule.count_cas}건(향상도 <strong>${rule.lift_cas ?? rule.ratio_cas}</strong>)<br/>
+            ${statsLine}<br/>
             발화: <strong>${rule.top_cause}</strong> · 확산: <strong>${rule.top_spread}</strong>
           </div>
         `;
@@ -1150,7 +1186,7 @@
       </div>
 
       <div class="discard-box">
-        <strong>MMDS 3단계 결합 파이프라인 (§6.3 PCY → §1.2 본페로니 → §3.3-3.4 MinHash &amp; LSH):</strong><br/>
+        <strong>MMDS 3단계 결합 파이프라인 ( PCY → 본페로니 → MinHash &amp; LSH):</strong><br/>
         1) <code>PCY (k=2)</code> 해시 버킷(${(pc.n_buckets || 32771).toLocaleString()}개)과 비트맵으로 빈발 후보 쌍 압축<br/>
         2) <code>본페로니 보정</code>(단측 Fisher 정확검정, <code>p &lt; 0.05 / ${bonf.m_candidates || 426}</code>)으로 가짜·소표본 규칙 14개 제거 → 검증된 <strong>${meta.rule_count}개</strong> 규칙만 채택<br/>
         3) 채택된 본페로니 규칙을 특징 토큰으로 확장한 뒤 <strong>40-해시 MinHash 서명 + 10-밴드 LSH</strong>로 148,338건 과거 화재 중 가장 유사한 실제 사례와 해당 시군구·관할센터 이력을 실시간 조회하고 <strong>Upstage Solar AI</strong> 브리핑의 근거로 결합합니다.
@@ -1342,8 +1378,8 @@
     }
 
     el.btnOpenPcyModal.addEventListener("click", () => {
-      renderPcyReportModal();
-      el.pcyModal.classList.remove("hidden");
+      if (el.pcyModal) el.pcyModal.classList.add("hidden");
+      window.open("report_lsh.html", "_blank");
     });
     if (el.btnToggleRiskMode) {
       el.btnToggleRiskMode.addEventListener("click", () => {
