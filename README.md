@@ -11,6 +11,7 @@
 - **최종 제출 폴더:** [`final/`](final/README.md) — 최신 단일 실행파일(`FireRiskMap.exe`), 전체 소스·데이터, [측정법별 차이 종합 비교 보고서](final/METHOD_COMPARISON_REPORT.md), [화재 위험도 측정 영상](final/화재_위험도_측정.mp4) 포함
 - **개발 최종 스냅샷:** [`1217/`](1217/README.md) (`python server_lsh.py`). `1208/`, `1211_build/`는 이전 단계 스냅샷입니다.
 - **점수 검증:** 2020-2023 → 2024-2025 시간 분할 검증과 단순 기준 비교는 `1217/docs/validation.md`.
+- **초기 기획 대비 변화 정리:** [초기 README 대비 최종 구현 차이점 분석 보고서](week14/초기_README_대비_최종구현_차이점_보고서.md) ([PDF](week14/초기_README_대비_최종구현_차이점_보고서.pdf))
 - **주차 보고서:** [`week10`](week10/README.md) · [`week11`](week11/README.md) · [`week12`](week12/README.md) · [`week13`](week13/README.md) · [`week14`](week14/README.md)
 
 | 기획서 항목 | 상태 |

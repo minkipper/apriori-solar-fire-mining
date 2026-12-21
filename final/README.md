@@ -36,13 +36,14 @@ python fire_pipeline.py --csv data/소방청_화재현황_2020_2025.csv.gz --no-
 | `index_lsh.html`, `report_lsh.html`, `static/` | 풀스크린 화재 위험도 지도 UI(범례·한 줄 요약·시뮬레이터 포함) 및 새 창 상세 분석 리포트 페이지 |
 | `scripts/` | 브이월드(`vworld_service.py`), 건축HUB(`bldg_hub_service.py`), MinHash·LSH(`similar_fire_lsh.py`), PCY+본페로니(`mine_pcy_bonferroni_rules.py`), CART 트리(`decision_tree.py`), 시간 분할 검증(`validate_scores.py`) |
 | `data/` | 본페로니 검증 규칙 125개(`jochiwon_pcy_bonferroni_rules.json`), 인명피해 CART 트리(`casualty_tree.json`), 검증 결과(`validation_report.json`), 소방청 6개년 원본(`소방청_화재현황_2020_2025.csv.gz`) |
-| `docs/validation.md` | `scripts/validate_scores.py`가 생성한 시간 분할 검증 결과표 |
+| `docs/` | 시간 분할 검증 원본 표(`validation.md`), **초기 README 대비 최종 구현 차이점 분석 보고서**(`.md`/`.pdf`), **14주차 최종 보고서 PDF**(`Week14_팀_최종보고서.pdf`) |
 | `fire_apriori.py`, `fire_pcy.py`, `fire_pipeline.py` | A-Priori · PCY 알고리즘 단독 구현 및 벤치마크 파이프라인 |
 | `.env.example` | 환경변수 설정 예시 파일 |
 
 ---
 
 ## 3. 관련 최종 문서
-* **14주차 최종 보고서:** [`../week14/README.md`](../week14/README.md)
+* **14주차 최종 보고서:** [`../week14/README.md`](../week14/README.md) · [`docs/Week14_팀_최종보고서.pdf`](docs/Week14_팀_최종보고서.pdf)
+* **초기 README 대비 최종 구현 차이점 보고서:** [`docs/초기_README_대비_최종구현_차이점_보고서.md`](docs/초기_README_대비_최종구현_차이점_보고서.md) · [`docs/초기_README_대비_최종구현_차이점_보고서.pdf`](docs/초기_README_대비_최종구현_차이점_보고서.pdf)
 * **측정법별 차이 종합 비교 보고서:** [`METHOD_COMPARISON_REPORT.md`](METHOD_COMPARISON_REPORT.md)
 * **시간 분할 검증 원본 표:** [`docs/validation.md`](docs/validation.md)
