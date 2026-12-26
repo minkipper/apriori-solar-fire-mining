@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>화재 위험도 지도: 내 건물은 얼마나 위험할까</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="static/style.css" />
+</head>
+<body>
+  <div id="map"></div>
+
+  <!-- PC에서는 왼쪽 패널, 모바일에서는 위 검색창과 아래 카드로 나뉜다 -->
+  <div class="panel">
+  <header class="brand">
+    <h1>화재 위험도 지도</h1>
+    <p>불이 나면 우리 건물은 얼마나 위험할까</p>
+  </header>
+  <!-- 좌상단 플로팅 검색 · 상태 · 환경 설정 카드 -->
+  <div class="floating-search" id="search-box">
+    <div class="search-row">
+      <input
+        id="search-input"
+        type="search"
+        placeholder="내 집이나 가게 주소 검색"
+        autocomplete="off"
+      />
+      <button id="btn-search" class="btn-primary" type="button">검색</button>
+    </div>
+    <div id="search-results" class="search-results hidden"></div>
+
+    <button id="btn-toggle-env" class="chip" type="button" aria-expanded="false"><span id="weather-text">날씨 불러오는 중</span></button>
+
+    <!-- 접이식 실시간 장바구니 환경 시뮬레이터 -->
+    <div id="env-panel" class="env-panel hidden">
+      <div class="env-head">
+        <span>이런 때 불이 난다면</span>
+        <button id="btn-reset-live" class="link-btn hidden" type="button">지금 시간과 날씨로</button>
+      </div>
+
+      <div class="env-block">
+        <span class="env-label">시간대</span>
+        <div class="seg-group" id="time-seg">
+          <button class="seg-btn active" data-time="시간대:주간(06-18)" type="button">주간 06-18</button>
+          <button class="seg-btn" data-time="시간대:야간(18-24)" type="button">야간 18-24</button>
+          <button class="seg-btn" data-time="시간대:심야(00-06)" type="button">심야 00-06</button>
+        </div>
+      </div>
+
+      <div class="env-block">
+        <span class="env-label">계절</span>
+        <div class="seg-group four" id="season-seg">
+          <button class="seg-btn active" data-season="계절:봄" type="button">봄</button>
+          <button class="seg-btn" data-season="계절:여름" type="button">여름</button>
+          <button class="seg-btn" data-season="계절:가을" type="button">가을</button>
+          <button class="seg-btn" data-season="계절:겨울" type="button">겨울</button>
+        </div>
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-label">
+          <span>상대습도</span>
+          <strong id="val-humidity">50%</strong>
+        </div>
+        <input id="slider-humidity" type="range" min="0" max="100" step="1" value="50" />
+      </div>
+
+      <div class="preset-row">
+        <button class="preset-btn" data-time="시간대:주간(06-18)" data-season="계절:봄" data-humidity="50" type="button">평시</button>
+        <button class="preset-btn" data-time="시간대:심야(00-06)" data-season="계절:겨울" data-humidity="22" type="button">심야 취약</button>
+      </div>
+      <button id="btn-toggle-stations" class="link-btn active" type="button">지도에 소방서 표시</button>
+    </div>
+  </div>
+
+  <!-- 건물 카드: 점수, 이유, 할 일, 옆 건물만 보이고 나머지는 접어 둔다 -->
+  <aside id="info-card" class="info-card hidden" aria-label="선택 건물 상세 정보">
+    <button id="sheet-handle" class="sheet-handle" type="button" aria-expanded="false" aria-label="카드 펼치기"></button>
+    <div class="info-head">
+      <div class="info-title-wrap">
+        <h2 id="ic-name">건물명</h2>
+        <p class="ic-addr"><span id="ic-sub">-</span> · <span id="ic-addr">-</span></p>
+      </div>
+      <button id="btn-close-info" class="close-btn" type="button" aria-label="닫기">✕</button>
+    </div>
+
+    <section class="hero">
+      <div id="ic-tile" class="tile"><strong id="ic-score">0</strong><span>/ 100</span></div>
+      <div>
+        <p id="ic-target" class="hero-target"></p>
+        <p id="ic-grade" class="hero-grade">-</p>
+        <p id="ic-other" class="hero-other"></p>
+      </div>
+      <div id="ic-scale" class="scale" aria-hidden="true"></div>
+    </section>
+
+    <section class="block">
+      <h3>왜 이 점수인가요</h3>
+      <div id="ic-why"></div>
+    </section>
+    <details id="ask" class="ask">
+      <summary><span id="ask-title">내 건물이라면 답하기</span></summary>
+      <div id="ask-body"></div>
+    </details>
+    <section class="block">
+      <h3>지금 할 일</h3>
+      <p id="ic-safety" class="ready"></p>
+      <div id="ic-todo"></div>
+    </section>
+
+    <section class="block">
+      <h3>옆 건물</h3>
+      <div id="ic-near"></div>
+    </section>
+
+    <details id="ic-more" class="ic-more">
+      <summary>근거 자세히 보기</summary>
+      <div class="ic-more-body">
+        <div class="ic-section">
+          <h3>점수 계산</h3>
+          <div id="ic-score-detail"></div>
+        </div>
+
+        <div class="ic-section">
+          <h3>걸린 위험 조건</h3>
+          <ul id="ic-pcy-rules" class="rule-lines"></ul>
+        </div>
+
+        <div class="ic-section">
+          <h3>비슷한 과거 화재</h3>
+          <div id="ic-lsh-box">
+            <p class="muted-note">건물을 선택하면 해당 지역 이력과 유사 사례를 조회합니다.</p>
+          </div>
+        </div>
+
+        <div class="ic-section ai-checklist-section">
+          <div class="ai-sec-head">
+            <h3>AI 점검표 (Solar)</h3>
+            <button id="btn-gen-ai-checklist" class="ai-gen-btn" type="button">체크리스트 생성</button>
+          </div>
+          <div id="ic-ai-result" class="ai-result"></div>
+        </div>
+
+        <div class="ic-section">
+          <h3>건물 정보</h3>
+          <dl id="ic-list" class="info-list"></dl>
+        </div>
+      </div>
+    </details>
+  </aside>
+  <div class="panel-empty">
+    <ol>
+      <li><strong>찾기</strong>주소를 검색하거나 지도에서 건물을 누르세요.</li>
+      <li><strong>이유 보기</strong>조건이 같은 실제 화재에서 어땠는지 보여 드려요.</li>
+      <li><strong>답하기</strong>감지기, 소화기처럼 아는 것만 답하면 할 일을 알려 드려요.</li>
+    </ol>
+  </div>
+  </div>
+
+  <!-- 우상단: 무엇을 기준으로 볼지 + 근거 -->
+  <div class="floating-controls">
+    <div class="mode-seg" id="mode-seg" role="group" aria-label="위험 기준">
+      <button class="active" data-mode="casualty" type="button">인명피해</button>
+      <button data-mode="property" type="button">재산피해</button>
+    </div>
+    <button id="btn-open-pcy-modal" class="icon-pill" type="button"><span class="wide">분석 </span>근거</button>
+  </div>
+
+  <!-- 왼쪽 아래 범례: 지금 색상 모드의 색 뜻 -->
+  <div id="map-legend" class="map-legend" aria-label="지도 색 범례"></div>
+
+  <!-- 하단 줌 안내 배지 -->
+  <div id="zoom-hint" class="zoom-hint hidden">
+    지도를 확대하면 화재 위험도를 볼 수 있습니다.
+  </div>
+
+
+  <!-- PCY + 본페로니 + MinHash/LSH 분석 리포트 모달 -->
+  <div id="pcy-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pcy-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="pcy-modal-title">🧬 PCY (k=2) + 본페로니 보정 + MinHash · LSH 결합 리포트</h2>
+        <button id="btn-close-pcy-modal" class="close-btn" type="button" aria-label="리포트 닫기">✕</button>
+      </div>
+      <div class="modal-body" id="pcy-modal-body">
+        <p class="muted-note">분석 데이터를 불러오는 중...</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="static/app_lsh.js"></script>
+</body>
+</html>

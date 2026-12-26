@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>점수는 이렇게 나옵니다</title>
+  <style>
+    :root {
+      --ink: #0f172a;
+      --muted: #55637a;
+      --line: #dbe2ea;
+      --rest: #b6c1cf;
+      --mark: #2563eb;
+      --mark-soft: #e8effd;
+    }
+    * { box-sizing: border-box; margin: 0; }
+    body {
+      font-family: "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif;
+      font-size: 16px;
+      line-height: 1.7;
+      color: var(--ink);
+      background: #ffffff;
+      word-break: keep-all;
+    }
+    main { max-width: 860px; margin: 0 auto; padding: 56px 24px 80px; }
+    h1 { font-size: 32px; line-height: 1.3; letter-spacing: -0.02em; }
+    .intro { margin-top: 14px; font-size: 17px; max-width: 40em; }
+    .muted { color: var(--muted); font-size: 14px; }
+
+    .steps { list-style: none; padding: 0; margin-top: 44px; }
+    .step {
+      display: grid;
+      grid-template-columns: 40px 1fr;
+      gap: 20px;
+      padding-bottom: 52px;
+      position: relative;
+    }
+    .step:not(:last-child)::before {
+      content: "";
+      position: absolute;
+      left: 19px;
+      top: 44px;
+      bottom: 4px;
+      width: 2px;
+      background: var(--line);
+    }
+    .step > div { min-width: 0; }
+    .num {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: var(--ink);
+      color: #ffffff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+    }
+    .step h2 { font-size: 21px; line-height: 40px; letter-spacing: -0.01em; }
+    .step h2 small { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 6px; }
+    .fig { margin: 18px 0; }
+    .notes { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; font-size: 15px; }
+    .notes dt { font-weight: 700; }
+    .notes dd { margin: 2px 0 0; }
+
+    .bars { display: grid; grid-template-columns: max-content 1fr; gap: 9px 14px; align-items: center; font-size: 15px; }
+    .bar { display: flex; align-items: center; gap: 10px; }
+    .bar i { display: block; height: 16px; border-radius: 0 4px 4px 0; background: var(--rest); }
+    .bar.on i { background: var(--mark); }
+    .bar b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .cap { font-size: 14px; color: var(--muted); margin-bottom: 10px; }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 7px; }
+    .chips span { border: 1px solid var(--line); border-radius: 7px; padding: 4px 11px; font-size: 15px; }
+    .chips .on { background: var(--mark-soft); border-color: var(--mark); font-weight: 700; }
+
+    .pairs { width: 100%; border-collapse: collapse; font-size: 15px; }
+    .pairs th, .pairs td { text-align: left; padding: 9px 12px 9px 0; border-bottom: 1px solid var(--line); }
+    .pairs th { font-size: 14px; font-weight: 500; color: var(--muted); }
+    .pairs td { font-variant-numeric: tabular-nums; }
+
+    .sum { display: flex; align-items: stretch; flex-wrap: wrap; gap: 10px; }
+    .sum > div { flex: 1 1 150px; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 14px; }
+    .sum b { display: block; font-size: 22px; line-height: 1.4; }
+    .sum .on { border-color: var(--mark); background: var(--mark-soft); }
+
+    details { border-top: 1px solid var(--line); padding: 16px 0; }
+    details:last-of-type { border-bottom: 1px solid var(--line); }
+    summary { cursor: pointer; font-weight: 700; }
+    details > div { padding-top: 14px; }
+    .filter { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .filter button, .filter input {
+      font: inherit;
+      font-size: 14px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 7px 13px;
+      background: #ffffff;
+      color: var(--ink);
+    }
+    .filter button { cursor: pointer; }
+    .filter button.active { background: var(--ink); border-color: var(--ink); color: #ffffff; }
+    .filter input { flex: 1 1 200px; }
+    .scroll { overflow-x: auto; }
+    .scroll .pairs { min-width: 560px; font-size: 14px; }
+    @media (max-width: 640px) {
+      main { padding-top: 32px; }
+      h1 { font-size: 26px; }
+      .step { grid-template-columns: 32px 1fr; gap: 12px; }
+      .num { width: 32px; height: 32px; font-size: 14px; }
+      .step:not(:last-child)::before { left: 15px; top: 36px; }
+      .step h2 { line-height: 1.5; font-size: 19px; }
+      .step h2 small { display: block; margin: 0; }
+      .notes { grid-template-columns: 1fr; gap: 14px; }
+      .bars { grid-template-columns: 1fr; gap: 2px; }
+      .bar { margin-bottom: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>점수는 이렇게 나옵니다</h1>
+    <p class="intro">
+      이 지도는 불이 났을 때 크게 번질 건물을 먼저 찾으려고 만들었습니다.
+      심야에 철골조 공장에서 난 불 한 건을 따라가며, 화재 기록이 점수가 되는 과정을 보여 드립니다.
+    </p>
+
+    <ol class="steps">
+      <li class="step">
+        <span class="num">1</span>
+        <div>
+          <h2>화재 기록 모으기</h2>
+          <div class="fig bars">
+            <span>전체 화재</span><div class="bar"><i style="width:80%"></i><b>230,071건</b></div>
+            <span>건축물 화재</span><div class="bar on"><i style="width:52.5%"></i><b id="n-building">150,893건</b></div>
+          </div>
+          <dl class="notes">
+            <div><dt>고른 이유</dt><dd>건물의 위험을 보려는 것이라 차량, 임야, 야외 화재는 뺐습니다. 소방청의 2020-2025년 기록입니다.</dd></div>
+            <div><dt>안 된 것</dt><dd>기록에 주소와 좌표가 없습니다. 그 건물의 화재 이력 대신, 조건이 비슷한 건물의 화재를 봅니다.</dd></div>
+          </dl>
+        </div>
+      </li>
+
+      <li class="step">
+        <span class="num">2</span>
+        <div>
+          <h2>화재 한 건을 조건 묶음으로 바꾸기 <small>장바구니</small></h2>
+          <div class="fig">
+            <p class="cap">2020년 여름의 실제 화재 한 건. 재산피해 약 30억 원</p>
+            <div class="chips">
+              <span class="on">철골조</span><span class="on">심야(0-6시)</span><span>공장</span><span>산업시설</span><span>3-5층</span><span>샌드위치패널 지붕</span><span>여름</span><span>습한 날</span><span>소방차 도착 7분 미만</span>
+            </div>
+          </div>
+          <dl class="notes">
+            <div><dt>고른 이유</dt><dd>장바구니에서 함께 산 물건을 찾듯이, 큰불에서 함께 나타난 조건을 셀 수 있습니다. 조건은 모두 37가지입니다.</dd></div>
+            <div><dt>주의한 것</dt><dd>발화 원인처럼 불이 난 뒤에야 아는 정보는 묶음에 넣지 않았습니다. 넣으면 아직 불이 나지 않은 건물에 쓸 수 없습니다.</dd></div>
+          </dl>
+        </div>
+      </li>
+
+      <li class="step">
+        <span class="num">3</span>
+        <div>
+          <h2>자주 겹치는 조건 두 개 찾기 <small>PCY</small></h2>
+          <div class="fig bars">
+            <span>가능한 조합</span><div class="bar"><i style="width:80%"></i><b><span id="n-pairs">666</span>쌍</b></div>
+            <span>PCY가 남긴 후보</span><div class="bar on"><i style="width:46.8%"></i><b><span id="n-cand">390</span>쌍</b></div>
+          </div>
+          <dl class="notes">
+            <div><dt>고른 이유</dt><dd>모든 쌍을 세는 대신, 자주 나오지 않을 쌍을 해시로 먼저 걸러 냅니다. 결과는 A-Priori와 똑같습니다.</dd></div>
+            <div><dt>안 된 것</dt><dd>더 빠르지는 않았습니다. 같은 자료를 다섯 번씩 돌렸을 때 A-Priori는 약 1.0초, PCY는 약 1.5초였습니다. 조건이 37가지뿐이라, 후보를 줄여 아낀 시간보다 해시를 계산하는 시간이 길었습니다.</dd></div>
+          </dl>
+        </div>
+      </li>
+
+      <li class="step">
+        <span class="num">4</span>
+        <div>
+          <h2>우연히 높아 보이는 조건 버리기 <small>본페로니 보정</small></h2>
+          <div class="fig scroll">
+            <table class="pairs">
+              <thead><tr><th>조건</th><th>크게 번진 화재</th><th>평균 대비</th><th>유의확률(p)</th><th>판정</th></tr></thead>
+              <tbody>
+                <tr><td><b>철골조 + 심야</b></td><td>3,223건 중 1,061건</td><td>5.0배</td><td>거의 0</td><td><b>남김</b></td></tr>
+                <tr><td>철골조 + 교육시설</td><td>73건 중 14건</td><td>2.9배</td><td>0.00025</td><td>버림</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <dl class="notes">
+            <div><dt>고른 이유</dt><dd><span id="n-tests">426</span>쌍을 한꺼번에 시험하면 우연히 높게 나오는 쌍이 섞입니다. 그래서 기준을 0.05에서 0.00012로 낮췄고, 통과한 쌍 중 <span id="n-rules">125</span>개를 씁니다.</dd></div>
+            <div><dt>아쉬운 것</dt><dd>학교처럼 화재가 적은 건물은 실제로 위험해도 탈락하기 쉽습니다. 버린 조건이 안전하다는 뜻은 아닙니다.</dd></div>
+          </dl>
+          <p class="muted" style="margin-top:12px">크게 번진 화재는 재산피해가 전체 화재의 상위 5%(약 3,795만 원)를 넘은 화재입니다. 건축물 화재의 평균은 6.55%입니다.</p>
+        </div>
+      </li>
+
+      <li class="step">
+        <span class="num">5</span>
+        <div>
+          <h2>배수를 점수로 바꾸기</h2>
+          <div class="fig sum">
+            <div class="on"><b>60점까지</b>과거 화재 조건. 같은 용도 건물끼리 센 배수를 씁니다. 5.0배는 53점이고, 걸린 조건 쌍이 셋 이상이면 6점을 더합니다.</div>
+            <div><b>40점까지</b>건물 자체. 노후도 10, 구조 10, 주변 밀집 8, 불 쓰는 가게 12점입니다.</div>
+            <div><b>넣지 않음</b>바람과 습도로 점수를 더하고 빼던 날씨 보정.</div>
+          </div>
+          <dl class="notes">
+            <div><dt>고친 것</dt><dd>처음에는 모든 건물을 섞어 배수를 셌습니다. 그러면 공장 화재에 끌려 집이 부풀려집니다. "샌드위치패널 지붕 + 심야"는 전체로 보면 4.6배지만 단독주택끼리 보면 2.6배(286건 중 48건)입니다. 사람이 다칠 때의 규칙이 재산피해 점수에 섞이던 것도 뺐습니다.</dd></div>
+            <div><dt>고른 이유</dt><dd>배수를 그대로 쓰면 가장 높은 조건 몇 개가 점수를 독차지합니다. 로그를 씌워 차이를 줄였습니다.</dd></div>
+            <div><dt>안 된 것</dt><dd>건조하고 바람이 세면 더 위험할 거라 보고 날씨 점수를 넣었는데, 과거 화재를 오히려 덜 맞혔습니다(상위 10% 적중률 26.4%에서 25.6%). 그래서 뺐습니다. 건물 점수 40점 중 30점은 화재 기록에 값이 없어 맞는지 확인하지 못했습니다.</dd></div>
+          </dl>
+        </div>
+      </li>
+
+      <li class="step">
+        <span class="num">6</span>
+        <div>
+          <h2>나중에 난 화재로 채점하기</h2>
+          <div class="fig">
+            <p class="cap">위험하다고 고른 상위 10% 가운데 실제로 크게 번진 화재의 비율</p>
+            <div class="bars">
+              <span>아무거나 고르기</span><div class="bar"><i style="width:22.9%"></i><b>7.6%</b></div>
+              <span>건물 구조만 보기</span><div class="bar"><i style="width:43.6%"></i><b>14.5%</b></div>
+              <span>조건 하나씩 보기</span><div class="bar"><i style="width:68.6%"></i><b>22.8%</b></div>
+              <span><b>조건 두 개씩 보기 (우리)</b></span><div class="bar on"><i style="width:79.4%"></i><b>26.4%</b></div>
+              <span>결정 트리</span><div class="bar"><i style="width:80%"></i><b>26.6%</b></div>
+            </div>
+          </div>
+          <dl class="notes">
+            <div><dt>고른 이유</dt><dd>2020-2023년으로 만들고, 쓰지 않은 2024-2025년 화재 49,673건으로 채점했습니다. 결정 트리가 조금 높지만, 조건 두 개는 왜 위험한지 카드에 한 줄로 보여 줄 수 있습니다.</dd></div>
+            <div><dt>안 된 것</dt><dd>사람이 다칠 위험은 고치기 전 점수로 맞히지 못했습니다. 상위 10%의 적중률이 5.6%로 평균 5.8%보다 낮았습니다. 그래서 인명피해는 결정 트리로 따로 만들었고 11.4%가 됐습니다.</dd></div>
+          </dl>
+          <p class="muted" style="margin-top:12px">이 비교는 과거 화재 조건 점수만 채점한 결과입니다. 건물 점수는 들어 있지 않습니다.</p>
+        </div>
+      </li>
+
+      <li class="step">
+        <span class="num">7</span>
+        <div>
+          <h2>비슷한 과거 화재 보여 주기 <small>MinHash · LSH</small></h2>
+          <div class="fig bars">
+            <span>전체 화재</span><div class="bar"><i style="width:80%"></i><b>148,338건</b></div>
+            <span>비교할 후보 (평균)</span><div class="bar on"><i style="width:1.34%"></i><b>약 2,500건</b></div>
+          </div>
+          <dl class="notes">
+            <div><dt>고른 이유</dt><dd>건물을 누를 때마다 15만 건을 모두 비교하지 않으려고, 비슷할 만한 화재만 먼저 골라 냅니다. 점수에는 쓰지 않고 카드의 사례에만 씁니다.</dd></div>
+            <div><dt>안 된 것</dt><dd>드문 건물은 비슷한 후보가 모자랍니다. 이때는 전체를 다시 찾아 채우기 때문에, 유사도가 낮은 사례가 나올 수 있습니다.</dd></div>
+          </dl>
+        </div>
+      </li>
+    </ol>
+
+    <details>
+      <summary>쓰는 조건 모두 보기</summary>
+      <div>
+        <div class="filter" id="rule-tabs">
+          <button class="active" data-target="prop" type="button">재산피해</button>
+          <button data-target="cas" type="button">인명피해</button>
+          <input id="rule-search" type="search" placeholder="조건 검색 (예: 심야, 단독주택)" aria-label="조건 검색" />
+        </div>
+        <div class="scroll">
+          <table class="pairs">
+            <thead><tr><th>조건</th><th>평균 대비</th><th>피해 화재</th><th>유의확률(p)</th></tr></thead>
+            <tbody id="rules-tbody"><tr><td colspan="4">불러오는 중...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+    <details>
+      <summary>버린 조건 보기</summary>
+      <div class="scroll">
+        <table class="pairs">
+          <thead><tr><th>조건</th><th>크게 번진 화재</th><th>인명피해 화재</th><th>유의확률(p)</th></tr></thead>
+          <tbody id="rejected-tbody"><tr><td colspan="4">불러오는 중...</td></tr></tbody>
+        </table>
+      </div>
+    </details>
+  </main>
+
+  <script>
+    (() => {
+      let rules = [];
+      let target = "prop";
+      const $ = (id) => document.getElementById(id);
+      const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const num = (n) => Number(n || 0).toLocaleString();
+      const pair = (r) => r.items.map((it) => esc(it.replace(/^구조\(지붕\):/, "지붕 ").split(":").pop())).join(" + ");
+      // 향상도 = 이 조건일 때 피해 비율 ÷ 전체 건축물 화재의 피해 비율
+      const lift = (r) => Number(r[`lift_${target}`] ?? 0);
+      const pval = (r) => Number(r[`p_${target}`] ?? 1);
+      const pText = (p) => (p < 1e-16 ? "< 1e-16" : p < 0.001 ? p.toExponential(1) : p.toFixed(4));
+      let alpha = 0;
+
+      function renderRules() {
+        const q = $("rule-search").value.trim();
+        const list = rules
+          .filter((r) => lift(r) >= 1.15 && pval(r) < alpha && (!q || pair(r).includes(q)))
+          .sort((a, b) => lift(b) - lift(a));
+        $("rules-tbody").innerHTML = list.length
+          ? list
+              .map(
+                (r) =>
+                  `<tr><td>${pair(r)}</td><td><b>${lift(r).toFixed(1)}배</b></td><td>${num(r.total_fires)}건 중 ${num(r[`count_${target}`])}건</td><td>${pText(pval(r))}</td></tr>`
+              )
+              .join("")
+          : '<tr><td colspan="4">맞는 조건이 없습니다.</td></tr>';
+      }
+
+      $("rule-tabs").addEventListener("click", (e) => {
+        const btn = e.target.closest("button");
+        if (!btn) return;
+        target = btn.dataset.target;
+        $("rule-tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+        renderRules();
+      });
+      $("rule-search").addEventListener("input", renderRules);
+
+      fetch("data/jochiwon_pcy_bonferroni_rules.json")
+        .then((resp) => {
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          return resp.json();
+        })
+        .then((data) => {
+          const meta = data.metadata;
+          rules = data.rules;
+          alpha = meta.bonferroni.bonferroni_alpha;
+          $("n-building").textContent = `${num(meta.n_building_fires)}건`;
+          $("n-pairs").textContent = num(meta.benchmark.pcy.naive_c2_pairs);
+          $("n-cand").textContent = num(meta.benchmark.pcy.c2_candidates);
+          $("n-tests").textContent = num(meta.bonferroni.m_candidates);
+          $("n-rules").textContent = num(meta.rule_count);
+          renderRules();
+          $("rejected-tbody").innerHTML = meta.bonferroni.rejected_from_unfiltered_rules
+            .map(
+              (r) =>
+                `<tr><td>${pair(r)}</td><td>${num(r.total_fires)}건 중 ${num(r.count_prop)}건</td><td>${num(r.count_cas)}건</td><td>${esc(r.p_display)}</td></tr>`
+            )
+            .join("");
+        })
+        .catch((err) => {
+          $("rules-tbody").innerHTML = $("rejected-tbody").innerHTML =
+            `<tr><td colspan="4">조건을 불러오지 못했습니다: ${esc(err.message)}</td></tr>`;
+        });
+    })();
+  </script>
+</body>
+</html>
