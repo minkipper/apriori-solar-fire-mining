@@ -111,6 +111,7 @@
     <section class="block">
       <h3>옆 건물</h3>
       <div id="ic-near"></div>
+      <button id="btn-sim" class="sim-btn" type="button">주변에서 불이 나면?</button>
     </section>
 
     <details id="ic-more" class="ic-more">
@@ -147,6 +148,19 @@
         </div>
       </div>
     </details>
+  </aside>
+  <!-- 주변 화재 시뮬레이션: 건물 카드 자리에 대신 열린다 -->
+  <aside id="sim-card" class="info-card sim-card hidden" aria-label="주변 화재 시뮬레이션">
+    <div class="info-head">
+      <div class="info-title-wrap">
+        <h2>주변에서 불이 나면</h2>
+        <p class="ic-addr">지도에서 다른 건물을 누르면 그곳에서 불이 나요.</p>
+      </div>
+      <button id="btn-close-sim" class="close-btn" type="button" aria-label="건물 카드로 돌아가기">✕</button>
+    </div>
+    <div id="sim-result" aria-live="polite"></div>
+    <button id="btn-replay-sim" class="sim-btn" type="button">다시 보기</button>
+    <p class="muted-note sim-note">건물 사이 거리만 본 결과예요. 실제로 번지는지는 바람, 창문, 외벽, 불 끄는 속도에 따라 달라요. 기준은 소방시설법 시행규칙 제17조의 ‘연소 우려가 있는 구조’ 거리(1층 6m, 2층 이상 10m)예요.</p>
   </aside>
   <div class="panel-empty">
     <ol>

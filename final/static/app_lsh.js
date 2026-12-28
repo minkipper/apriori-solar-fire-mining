@@ -52,6 +52,7 @@
     lastWeatherLon: null,
     showStations: true,
     selectedId: null,
+    sim: null,
     selectedFeature: null,
     aiRequestToken: 0,
     lshRequestToken: 0,
@@ -455,6 +456,7 @@
   }
 
   function buildBuildingTooltip(p) {
+    if (state.sim) return `<strong>${escapeHtml(p.name || "건물")}</strong>`;
     const cas = state.riskMode === "casualty" ? predictCasualty(p) : null;
     const ev = evaluateBuilding(p);
     const head = cas
@@ -470,6 +472,8 @@
     const casLv = cas ? casualtyLevel(cas) : null;
     const fillColor = casLv ? casLv.color : GRADE_COLORS[dynamicGrade] || "#64748b";
     const isSelected = state.selectedId === p.id;
+    // 시뮬레이션 중에는 불이 번지는 모습만 보이게 다른 건물은 회색으로 둔다
+    if (state.sim) return { color: "#a8ada3", weight: 0.6, opacity: 1, fillColor: isHover ? "#c9cdc4" : "#dcdfd8", fillOpacity: 1 };
     const zoom = map.getZoom();
 
     if (isSelected || isHover) {
@@ -746,6 +750,7 @@
   }
 
   function showInfoCard(feature) {
+    if (state.sim) return; // 시뮬레이션을 보는 동안에는 카드를 열지 않는다
     const p = feature.properties;
     const prevId = state.selectedId;
     state.selectedId = p.id;
@@ -899,6 +904,7 @@
   }
 
   function closeInfoCard() {
+    endSim();
     if (state.selectedId !== null && state.layerById.has(state.selectedId)) {
       const prev = state.layerById.get(state.selectedId);
       prev.setStyle(styleBuilding(prev.feature, false));
@@ -926,7 +932,7 @@
         shape.on({
           mouseover: () => shape.setStyle(styleBuilding(feature, true)),
           mouseout: () => shape.setStyle(styleBuilding(feature, false)),
-          click: () => showInfoCard(feature),
+          click: () => (state.sim ? startSim(feature) : showInfoCard(feature)),
         });
       },
     }).addTo(buildingGroup);
@@ -1092,6 +1098,166 @@
     el.icTodo.innerHTML = list.length
       ? `<ul>${list.map((t) => `<li>${t}</li>`).join("")}</ul>`
       : "위 질문에 답하면 할 일을 알려 드려요.";
+  }
+
+  // ---------- 주변 화재 시뮬레이션 ----------
+  // 외벽 사이 거리가 법의 '연소 우려' 거리 안이면 이어진 것으로 보고, 불 난 건물에서 한 번에 닿는 건물, 두 번에 닿는
+  // 건물 순서로 넓혀 간다. 단계는 시간이 아니고, 실제로 번질 확률도 아니다.
+  const SIM_STEPS = 5;
+  const SIM_COLORS = ["#b3261e", "#e0705a", "#f0a064", "#f6ca85", "#fae5c0", "#f3ecd6"];
+  const simGroup = L.layerGroup().addTo(map);
+  let simTimer = null;
+
+  // 두 건물 모두 2층 이상이면 2층 기준(10m), 아니면 1층 기준(6m)
+  const reachOf = (a, b) => (Math.min(a.floors || 1, b.floors || 1) >= 2 ? 10 : 6);
+
+  // 미터로 바꾸는 기준 위도는 지도가 움직여도 변하지 않게 내 건물로 정한다
+  function simNodes(lat0) {
+    return [...state.layerById.values()].map(({ feature }) => {
+      const ring = ringMeters(feature, lat0);
+      const xs = ring.map((q) => q[0]), ys = ring.map((q) => q[1]);
+      return { feature, p: answered(feature.properties), ring, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
+    });
+  }
+
+  function spreadFrom(originId, nodes) {
+    const origin = nodes.find((n) => n.feature.properties.id === originId);
+    const seen = new Map([[origin, { step: 0 }]]);
+    let front = [origin];
+    for (let step = 1; step <= SIM_STEPS; step += 1) {
+      const next = [];
+      for (const from of front) {
+        for (const to of nodes) {
+          if (seen.has(to) && seen.get(to).step < step) continue;
+          const a = from.box, b = to.box, reach = reachOf(from.p, to.p);
+          if (a[0] - b[2] > reach || b[0] - a[2] > reach || a[1] - b[3] > reach || b[1] - a[3] > reach) continue;
+          const gap = ringGap(from.ring, to.ring);
+          if (gap.d > reach || (seen.has(to) && seen.get(to).gap.d <= gap.d)) continue;
+          if (!seen.has(to)) next.push(to);
+          seen.set(to, { step, from, gap, reach });
+        }
+      }
+      front = next;
+    }
+    return seen;
+  }
+
+  // 처음에는 가장 가까운 옆 건물에서 불이 난 것으로 시작한다
+  function nearestTo(feature, nodes) {
+    const me = nodes.find((n) => n.feature.properties.id === feature.properties.id);
+    let best = null;
+    nodes.forEach((n) => {
+      if (n === me || Math.abs(n.box[0] - me.box[0]) > 150 || Math.abs(n.box[1] - me.box[1]) > 150) return;
+      const { d } = ringGap(me.ring, n.ring);
+      if (!best || d < best.d) best = { d, feature: n.feature };
+    });
+    return best?.feature;
+  }
+
+  function startSim(origin) {
+    const mine = state.sim?.mine || state.selectedFeature;
+    if (!mine || !state.layerById.has(mine.properties.id)) return;
+    const nodes = simNodes(mine.properties.centroid_lat);
+    const from = origin || nearestTo(mine, nodes);
+    if (!from || from.properties.id === mine.properties.id) return;
+    const first = !state.sim;
+    let moveMine = false;
+    state.sim = { mine, origin: from };
+    if (first) {
+      nearGroup.clearLayers();
+      document.body.classList.add("simulating");
+      el.infoCard.classList.add("hidden");
+      document.getElementById("sim-card").classList.remove("hidden");
+      state.layerById.forEach((shape) => shape.setStyle(styleBuilding(shape.feature, false)));
+      // 옆 건물과의 틈이 보일 만큼 확대하고, 모바일에서는 카드 위쪽 가운데에 내 건물을 둔다
+      map.setView(L.geoJSON(mine).getBounds().getCenter(), mobile.matches ? 18 : 19, { animate: false });
+      moveMine = mobile.matches;
+    }
+    const seen = spreadFrom(from.properties.id, nodes);
+    const me = [...seen.keys()].find((n) => n.feature.properties.id === mine.properties.id);
+    renderSimResult(seen, me);
+    if (moveMine) {
+      const top = document.querySelector(".floating-controls").getBoundingClientRect().bottom;
+      const bottom = document.getElementById("sim-card").getBoundingClientRect().top;
+      map.panBy([0, map.getSize().y / 2 - (top + bottom) / 2], { animate: false });
+    }
+    playSim(seen, me);
+  }
+
+  function endSim() {
+    if (!state.sim) return;
+    clearTimeout(simTimer);
+    simGroup.clearLayers();
+    state.sim = null;
+    document.body.classList.remove("simulating");
+    document.getElementById("sim-card").classList.add("hidden");
+    state.layerById.forEach((shape) => shape.setStyle(styleBuilding(shape.feature, false)));
+  }
+
+  function simPath(seen, me) {
+    const path = [];
+    for (let n = me; n && seen.get(n).from; n = seen.get(n).from) path.unshift({ node: n, ...seen.get(n) });
+    return path;
+  }
+
+  function playSim(seen, me) {
+    clearTimeout(simTimer);
+    simGroup.clearLayers();
+    const { mine, origin } = state.sim;
+    const last = me ? seen.get(me).step : SIM_STEPS;
+    const outline = (feature, style) => L.geoJSON(feature, { interactive: false, renderer: canvasRenderer, style }).addTo(simGroup);
+    const tag = (feature, text, cls) => {
+      const b = L.geoJSON(feature).getBounds();
+      // 불 난 곳은 건물 위, 내 건물은 건물 아래에 적어 붙어 있어도 겹치지 않게 한다
+      L.marker([cls === "fire" ? b.getNorth() : b.getSouth(), b.getCenter().lng], { interactive: false, icon: L.divIcon({ className: `sim-tag ${cls}`, html: text, iconSize: null }) }).addTo(simGroup);
+    };
+    const draw = (step) => {
+      seen.forEach((v, n) => {
+        if (v.step === step) outline(n.feature, { color: "#7c3a2e", weight: 0.8, fillColor: SIM_COLORS[step], fillOpacity: 1 });
+      });
+      if (step === 0) tag(origin, "🔥 불 난 곳", "fire");
+      if (step < last) simTimer = setTimeout(() => draw(step + 1), 650);
+      else if (me) {
+        const kx = 111320 * Math.cos((mine.properties.centroid_lat * Math.PI) / 180);
+        simPath(seen, me).forEach(({ gap }) => {
+          const line = [gap.p, gap.q].map(([x, y]) => [y / 110968, x / kx]);
+          L.polyline(line, { color: "#24344d", weight: 4, interactive: false }).addTo(simGroup);
+        });
+      }
+      outline(mine, { color: "#24344d", weight: 4, fill: false });
+    };
+    draw(0);
+    tag(mine, "내 건물", "mine");
+  }
+
+  function renderSimResult(seen, me) {
+    const { origin } = state.sim;
+    const count = (step) => [...seen.values()].filter((v) => v.step === step).length;
+    const path = me ? simPath(seen, me) : [];
+    const name = escapeHtml(origin.properties.name || "이 건물");
+    let head, body;
+    if (path.length === 1) {
+      head = "내 건물로 바로 옮겨붙을 수 있는 거리예요";
+      body = `두 건물 사이가 <strong>${path[0].gap.d.toFixed(1)}m</strong>예요. 기준 거리 ${path[0].reach}m보다 가까워요.`;
+    } else if (path.length) {
+      head = `건물 ${path.length - 1}동을 거치면 내 건물까지 이어져요`;
+      body = `사이 간격은 ${path.map((v) => `<strong>${v.gap.d.toFixed(1)}m</strong>`).join(", ")}예요. 모두 기준 거리보다 가까워요.`;
+    } else {
+      head = "내 건물까지는 이어지지 않아요";
+      body = `건물을 ${SIM_STEPS}번 건너도 닿지 않을 만큼 간격이 떨어져 있어요.`;
+    }
+    const risky = (p) => /^(위험|경고)/.test(evaluateBuilding(p).dynamicGrade);
+    const kind = (p) => escapeHtml([p.structure, p.usage].filter(Boolean).join(" "));
+    const between = path.slice(0, -1).map((v) => v.node.p).filter(risky);
+    const items = [];
+    if (risky(origin.properties)) items.push(`불 난 건물이 크게 번지기 쉬운 건물이에요. (${kind(origin.properties)})`);
+    if (between.length) items.push(`거치는 건물 가운데 ${between.length}동이 크게 번지기 쉬워요. (${kind(between[0])})`);
+    items.push(`불 난 곳에서 한 번에 닿는 거리의 건물은 <strong>${count(1)}동</strong>이에요.`);
+    // 소방청 2020~25 건물 화재 가운데 조치원119안전센터 출동 147건의 신고부터 도착까지 중앙값
+    if (/조치원/.test(origin.properties.address || "")) items.push("조치원119안전센터는 실제 건물 화재 147건 가운데 절반에서 신고 뒤 <strong>4.2분</strong> 안에 도착했어요.");
+    items.push("대피가 먼저예요. 밖으로 나온 뒤 119에 신고하세요.");
+    document.getElementById("sim-result").innerHTML =
+      `<p class="sim-from"><i></i>${name}에서 불이 난다면</p><p class="sim-head ${path.length ? "warn" : ""}">${head}</p><p class="sim-body">${body}</p><p class="sim-key" aria-hidden="true">불 난 곳 ${SIM_COLORS.map((c) => `<i style="background:${c}"></i>`).join("")} 여러 번 건너야 닿는 곳</p><ul class="sim-list">${items.map((t) => `<li>${t}</li>`).join("")}</ul>`;
   }
 
   // 외벽 사이 거리로 옆 건물을 찾는다. 번질 확률이 아니라 가까운 정도와 옆 건물의 등급만 보여 준다.
@@ -1559,6 +1725,13 @@
       btn.addEventListener("click", () => {
         if (state.riskMode !== btn.dataset.mode) setMode(btn.dataset.mode);
       });
+    });
+    document.getElementById("btn-sim").addEventListener("click", () => startSim());
+    document.getElementById("btn-replay-sim").addEventListener("click", () => startSim(state.sim.origin));
+    document.getElementById("btn-close-sim").addEventListener("click", () => {
+      const { mine } = state.sim;
+      endSim();
+      showInfoCard(mine);
     });
     el.btnClosePcyModal.addEventListener("click", () => el.pcyModal.classList.add("hidden"));
     el.pcyModal.addEventListener("click", (e) => {

@@ -1440,3 +1440,26 @@ summary { cursor: pointer; }
   .ask-s button, .ask-q button { min-height: 44px; }
   .ai-gen-btn { min-height: 44px; }
 }
+
+/* 주변 화재 시뮬레이션 */
+.sim-btn { width: 100%; min-height: 44px; margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--main); font: inherit; font-weight: 700; cursor: pointer; }
+.sim-btn:hover { background: var(--soft); }
+.sim-card { padding-bottom: 20px; }
+.sim-from { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; color: var(--sub); font-size: 14px; }
+.sim-from i { width: 12px; height: 12px; border-radius: 4px; background: #b3261e; }
+.sim-head { margin: 0; color: var(--ink); font-size: 20px; font-weight: 800; line-height: 1.35; word-break: keep-all; }
+.sim-head.warn { color: #b3261e; }
+.sim-body { margin: 8px 0 0; line-height: 1.6; word-break: keep-all; }
+.sim-list { margin: 14px 0 0; padding-left: 18px; line-height: 1.65; word-break: keep-all; }
+.sim-note { margin: 12px 0 0; }
+.sim-tag { width: auto !important; height: auto !important; padding: 4px 9px; border-radius: 999px; color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap; margin: 0 !important; translate: -50% calc(-100% - 6px); box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
+.sim-tag.fire { background: #b3261e; }
+.sim-tag.mine { background: #24344d; translate: -50% 6px; }
+.sim-key { display: flex; align-items: center; gap: 3px; margin: 14px 0 0; color: var(--sub); font-size: 12px; }
+.sim-key i { width: 18px; height: 10px; border-radius: 3px; }
+.sim-key i:first-of-type { margin-left: 5px; }
+.sim-key i:last-of-type { margin-right: 5px; }
+.simulating .map-legend, .simulating .mode-seg { display: none; }
+@media (max-width: 780px) {
+  .sim-card { max-height: 52dvh; padding-top: 18px; }
+}
