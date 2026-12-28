@@ -1454,7 +1454,9 @@ summary { cursor: pointer; }
 .sim-note { margin: 12px 0 0; }
 .sim-tag { width: auto !important; height: auto !important; padding: 4px 9px; border-radius: 999px; color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap; margin: 0 !important; translate: -50% calc(-100% - 6px); box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
 .sim-tag.fire { background: #b3261e; }
-.sim-tag.mine { background: #24344d; translate: -50% 6px; }
+.sim-tag.mine { background: #24344d; }
+.sim-tag.below { translate: -50% 6px; }
+.simulating .leaflet-tooltip { display: none; }
 .sim-key { display: flex; align-items: center; gap: 3px; margin: 14px 0 0; color: var(--sub); font-size: 12px; }
 .sim-key i { width: 18px; height: 10px; border-radius: 3px; }
 .sim-key i:first-of-type { margin-left: 5px; }
@@ -1462,4 +1464,28 @@ summary { cursor: pointer; }
 .simulating .map-legend, .simulating .mode-seg { display: none; }
 @media (max-width: 780px) {
   .sim-card { max-height: 52dvh; padding-top: 18px; }
+}
+
+.sim-count { display: flex; align-items: baseline; gap: 2px; margin: 10px 0 0; color: var(--ink); font-size: 18px; font-weight: 700; }
+.sim-count strong { color: #b3261e; font-size: 44px; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.sim-count span { margin-left: 10px; color: var(--sub); font-size: 13px; font-weight: 400; word-break: keep-all; }
+.sim-wait { margin: 12px 0 0; color: var(--sub); }
+.sim-final { display: none; margin-top: 14px; }
+.sim-card.done .sim-wait { display: none; }
+.sim-card.done .sim-final { display: block; animation: rise 0.45s ease-out; }
+
+/* 새로 연 건물 카드와 고른 자리의 효과 */
+.pick-ring::before, .pick-ring::after { content: ""; position: absolute; width: 90px; height: 90px; margin: -45px 0 0 -45px; border: 3px solid var(--main); border-radius: 50%; opacity: 0; animation: ring 1s ease-out; }
+.pick-ring::after { animation-delay: 0.5s; }
+.fresh .why-bar i { transform-origin: left; animation: stretch 0.9s 0.25s ease-out backwards; }
+.fresh .hero .scale i.on::after { animation: drop 0.4s 0.8s ease-out backwards; }
+.fresh.hot .tile { animation: warm 0.9s 0.3s ease-in-out 2; }
+@keyframes ring { from { transform: scale(0.2); opacity: 0.9; } to { transform: scale(1); opacity: 0; } }
+@keyframes stretch { from { transform: scaleX(0); } }
+@keyframes drop { from { transform: translateY(-8px); opacity: 0; } }
+@keyframes rise { from { transform: translateY(8px); opacity: 0; } }
+@keyframes warm { 50% { box-shadow: 0 0 0 7px rgba(224, 112, 90, 0.35); } }
+@media (prefers-reduced-motion: reduce) {
+  .pick-ring, .fresh .why-bar i, .fresh .hero .scale i.on::after, .fresh.hot .tile, .sim-card.done .sim-final { animation: none; }
+  .pick-ring::before, .pick-ring::after { display: none; }
 }
