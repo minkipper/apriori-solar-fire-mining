@@ -1,7 +1,10 @@
 (() => {
   "use strict";
 
-  const DEFAULT_CENTER = [37.5665, 126.9780];
+  // 처음 여는 곳은 조치원읍 가운데(우리가 처음 지도를 만든 동네)
+  const DEFAULT_CENTER = [36.6014, 127.2993];
+  // 배경지도가 없어 건물이 안 보이는 배율은 빈 화면이 되므로, 건물이 항상 나오는 배율까지만 줄일 수 있게 한다
+  const MIN_ZOOM = 17;
   const MAX_CACHE_SIZE = 40;
 
   // 두 기준이 같은 색을 쓴다. 진할수록 위험하고, 빨강과 초록을 구분하기 어려운 사람도 진하기로 읽을 수 있다.
@@ -30,13 +33,6 @@
   // 피해 종류별 향상도 (재산피해 모드 = lift_prop, 인명피해 모드 = lift_cas)
   const ruleLiftFor = (r, mode) =>
     mode === "casualty" ? Number(r.lift_cas ?? r.ratio_cas ?? 0) : Number(r.lift_prop ?? r.ratio_prop ?? 0);
-
-  const BASEMAPS = {
-    vworld_base: {
-      url: "/api/vworld/wmts/Base/{z}/{y}/{x}",
-      attribution: "&copy; 국토교통부 브이월드(V-World)",
-    },
-  };
 
   const state = {
     pcyData: null,
@@ -71,7 +67,6 @@
     searchInput: document.getElementById("search-input"),
     btnSearch: document.getElementById("btn-search"),
     searchResults: document.getElementById("search-results"),
-    statusText: document.getElementById("status-text"),
     weatherText: document.getElementById("weather-text"),
     btnResetLive: document.getElementById("btn-reset-live"),
     btnToggleEnv: document.getElementById("btn-toggle-env"),
@@ -112,8 +107,8 @@
   const canvasRenderer = L.canvas({ padding: 0.5 });
   const map = L.map("map", {
     center: DEFAULT_CENTER,
-    zoom: 16,
-    minZoom: 7,
+    zoom: MIN_ZOOM,
+    minZoom: MIN_ZOOM,
     maxZoom: 19,
     preferCanvas: true,
     renderer: canvasRenderer,
@@ -124,14 +119,13 @@
   // PC는 왼쪽 패널, 모바일은 아래에서 올라오는 카드. 화면만 다르고 점수와 내용은 같다.
   const mobile = window.matchMedia("(max-width: 780px)");
 
-  L.tileLayer(BASEMAPS.vworld_base.url, {
-    attribution: BASEMAPS.vworld_base.attribution,
-    maxZoom: 19,
-  }).addTo(map);
+  // 배경지도는 깔지 않고 우리가 색칠한 건물만 보여 준다. 건물 자료의 출처는 남긴다.
+  map.attributionControl.addAttribution("건물 자료 &copy; 국토교통부 브이월드(V-World)");
 
   const buildingGroup = L.layerGroup().addTo(map);
   const routeGroup = L.layerGroup().addTo(map);
   const stationGroup = L.layerGroup().addTo(map);
+  const pinGroup = L.layerGroup().addTo(map);
 
   let buildingLayer = null;
   let moveTimer = null;
@@ -508,41 +502,10 @@
     return "-";
   }
 
-  function setStatusText(msg) {
-    if (el.statusText) {
-      el.statusText.textContent = msg;
-    }
-  }
-
-  function updateSummaryStatus(fromCache = false) {
-    if (!el.statusText) return;
-    const features = state.currentBuildings?.features || [];
-    const total = features.length;
-    if (total === 0) {
-      setStatusText("현재 화면에 조회된 건물이 없습니다.");
-      return;
-    }
-    let sum = 0;
-    let high = 0;
-    const casMode = state.riskMode === "casualty" && state.casualtyTree;
-    features.forEach((f) => {
-      if (casMode) {
-        const cas = predictCasualty(f.properties);
-        sum += casualtyScore(cas) ?? 0;
-        if (cas && Number(cas.lift) >= 1.5) high += 1;
-        return;
-      }
-      const r = evaluateBuilding(f.properties);
-      sum += r.dynamicScore;
-      if (r.dynamicGrade === "위험(A)" || r.dynamicGrade === "경고(B)") high += 1;
-    });
-    const avg = (sum / total).toFixed(1);
-    const secLabel = fromCache ? "캐시" : `${state.currentMeta?.elapsed_sec ?? "-"}초`;
-    const poiCnt = state.currentMeta?.fire_poi_total || 0;
-    const poiPart = poiCnt > 0 ? ` · 화기업소 ${poiCnt.toLocaleString()}곳` : "";
-    const modeLabel = casMode ? "🚑 인명피해 " : "";
-    const highLabel = casMode ? "인명 높음 이상" : "위험·경고";
-    setStatusText(`현재 화면 ${total.toLocaleString()}동 (${secLabel}) · ${modeLabel}평균 ${avg}점 · ${highLabel} ${high.toLocaleString()}동${poiPart}`);
+  // 지도 아래 안내: 불러오는 중, 오류, 확대 안내. 빈 문자열이면 숨긴다
+  function setHint(msg) {
+    el.zoomHint.textContent = msg;
+    el.zoomHint.classList.toggle("hidden", !msg);
   }
 
   function getLshCacheKey(p) {
@@ -1208,7 +1171,6 @@
       layer.setStyle(styleBuilding(feature, false));
       layer.setTooltipContent(buildBuildingTooltip(p));
     });
-    updateSummaryStatus(true);
     if (state.selectedId !== null && state.layerById.has(state.selectedId)) {
       showInfoCard(state.layerById.get(state.selectedId).feature);
     }
@@ -1250,15 +1212,12 @@
       stationGroup.clearLayers();
       state.layerById.clear();
       buildingLayer = null;
-      el.zoomHint.textContent = data.message || "지도를 확대하면 화재 위험도를 볼 수 있습니다.";
-      el.zoomHint.classList.remove("hidden");
-      setStatusText(data.message || "지도를 확대하면 화재 위험도를 볼 수 있습니다.");
+      setHint("건물이 너무 많아요. 조금 확대해 주세요.");
       return;
     }
-    el.zoomHint.classList.add("hidden");
+    setHint(data.buildings?.features?.length ? "" : "이 화면에는 건물 자료가 없어요. 지도를 옮기거나 주소를 검색해 주세요.");
     renderBuildings(data.buildings);
     renderStations(data.stations);
-    updateSummaryStatus(fromCache);
     // 지도를 조금 움직여도 보던 건물 카드는 그대로 둔다
     const found = findSearched();
     if (found) showInfoCard(found);
@@ -1270,33 +1229,28 @@
   function findSearched() {
     const pt = state.searchedPoint;
     state.searchedPoint = null;
-    if (!pt || !state.currentBuildings) return null;
+    if (!pt) return null;
+    pinGroup.clearLayers();
+    if (!state.currentBuildings) return null;
     const inside = (ring) =>
       ring.reduce((hit, [x, y], i) => {
         const [x0, y0] = ring[(i + ring.length - 1) % ring.length];
         return y > pt.lat !== y0 > pt.lat && pt.lon < ((x0 - x) * (pt.lat - y)) / (y0 - y) + x ? !hit : hit;
       }, false);
-    return state.currentBuildings.features.find(({ geometry: g }) =>
+    const hit = state.currentBuildings.features.find(({ geometry: g }) =>
       (g.type === "MultiPolygon" ? g.coordinates : [g.coordinates]).some((poly) => inside(poly[0]))
     );
+    if (!hit) {
+      // 배경지도가 없으므로 찾은 자리를 점으로 찍어 준다
+      L.circleMarker([pt.lat, pt.lon], { radius: 7, color: "#fff", weight: 2, fillColor: "#24344d", fillOpacity: 1 })
+        .bindTooltip(escapeHtml(pt.title), { permanent: true, direction: "top", className: "bldg-tooltip", offset: [0, -8] })
+        .addTo(pinGroup);
+      setHint("검색한 곳이에요. 가까운 건물을 눌러 보세요.");
+    }
+    return hit;
   }
 
   async function fetchViewportBuildings() {
-    const zoom = map.getZoom();
-    if (zoom < 16) {
-      if (abortCtrl) abortCtrl.abort();
-      closeInfoCard();
-      state.currentBuildings = null;
-      buildingGroup.clearLayers();
-      stationGroup.clearLayers();
-      state.layerById.clear();
-      buildingLayer = null;
-      el.zoomHint.classList.remove("hidden");
-      setStatusText("지도를 확대하면 화재 위험도를 볼 수 있습니다.");
-      return;
-    }
-
-    el.zoomHint.classList.add("hidden");
     const b = map.getBounds();
     const bbox = [
       b.getWest().toFixed(4),
@@ -1312,7 +1266,7 @@
 
     if (abortCtrl) abortCtrl.abort();
     abortCtrl = new AbortController();
-    setStatusText("브이월드 건물 분석 중...");
+    setHint("건물을 불러오는 중이에요…");
 
     try {
       const resp = await fetch(`/api/vworld/buildings?bbox=${encodeURIComponent(bbox)}`, {
@@ -1320,14 +1274,14 @@
       });
       const data = await resp.json();
       if (!resp.ok || data.error) {
-        setStatusText(data.error || "건물 조회 실패");
+        setHint(`건물을 불러오지 못했어요. 지도를 조금 움직이면 다시 시도해요. (${data.error || resp.status})`);
         return;
       }
       setCache(bbox, data);
       applyViewportData(data, false);
     } catch (err) {
       if (err.name === "AbortError") return;
-      setStatusText(`조회 오류: ${err.message}`);
+      setHint(`건물을 불러오지 못했어요. 서버가 켜져 있는지 확인해 주세요. (${err.message})`);
     }
   }
 
@@ -1364,8 +1318,8 @@
           el.searchResults.classList.add("hidden");
           el.searchInput.blur();
           closeInfoCard();
-          state.searchedPoint = { lat: Number(it.lat), lon: Number(it.lon) };
-          map.flyTo([it.lat, it.lon], 18, { duration: 0.7 });
+          state.searchedPoint = { lat: Number(it.lat), lon: Number(it.lon), title: String(it.title || "검색한 곳").replace(/<[^>]*>/g, "") };
+          map.setView([it.lat, it.lon], 18, { animate: false });
         });
         el.searchResults.appendChild(btn);
       });
@@ -1630,8 +1584,9 @@
           state.casualtyTree = null;
         }
       })(),
-      fetchLiveWeatherForCenter(true),
     ]);
+    // 날씨 응답이 늦어도 건물을 먼저 보여 준다. 날씨가 오면 색을 다시 칠한다
+    fetchLiveWeatherForCenter(true);
     if (!state.casualtyTree) setMode("property");
     await fetchViewportBuildings();
   }

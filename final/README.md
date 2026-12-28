@@ -8,7 +8,7 @@
 ## 1. 빠른 실행 방법
 
 ### 방법 A. Windows 단일 실행파일 바로 실행 (Python 불필요)
-1. `.env.example`을 복사해 같은 폴더에 `.env`를 만들고 `VWORLD_API_KEY`(필수), `UPSTAGE_API_KEY`(Solar AI 체크리스트용), `DATA_GO_KR_API_KEY`(건축HUB 표제부용)를 입력합니다.
+1. `.env.example`을 복사해 같은 폴더에 `.env`를 만들고 `VWORLD_API_KEY`(필수), `UPSTAGE_API_KEY`(Solar AI 체크리스트용), `BLDG_HUB_API_KEY`(건축HUB 표제부용)를 입력합니다.
 2. **`FireRiskMap.exe`**를 실행하면 로컬 서버가 켜지고 브라우저에 최종 지도 화면(`http://localhost:8000/index_lsh.html`)이 자동으로 열립니다.
 
 ### 방법 B. Python 소스코드로 실행 (Python 3.10+ 표준 라이브러리 전용)
