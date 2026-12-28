@@ -1276,6 +1276,8 @@ body,
    참고: Risk Factor(큰 점수판과 한 문장), 구글·애플 지도(떠 있는 검색창, 아래에서 올라오는 카드) */
 :root { --ink: #1f2328; --sub: #667085; --line: #e6e4df; --soft: #f7f6f3; --main: #24344d; --warm: #e0705a; }
 body { color: var(--ink); }
+html, body, #map { background: #e9ebe6; }
+.zoom-hint { width: max-content; max-width: min(420px, calc(100vw - 24px)); border-radius: 18px; white-space: normal; text-align: center; font-size: 13px; line-height: 1.45; word-break: keep-all; }
 button, input, summary { font-family: inherit; }
 button:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
 summary { cursor: pointer; }
@@ -1422,6 +1424,7 @@ summary { cursor: pointer; }
   .env-panel button { min-height: 44px; }
   .map-legend { bottom: 26px; left: 10px; }
   .map-legend summary { min-height: 44px; }
+  .zoom-hint { top: 124px; bottom: auto; }
 
   .info-card { top: auto; right: 0; bottom: 0; left: 0; width: auto; max-height: min(62dvh, var(--peek, 440px)); padding: 0 20px calc(20px + env(safe-area-inset-bottom)); border: 0; border-radius: 20px 20px 0 0; background: #fff; box-shadow: 0 -4px 24px rgba(31, 35, 40, 0.16); }
   .info-card.full { max-height: 88dvh; }
