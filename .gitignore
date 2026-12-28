@@ -16,3 +16,6 @@ data/*산불*.csv
 data/*산불*.CSV
 data/*산사태*.csv
 data/*산사태*.CSV
+
+# 화재 위험도 지도(final)가 저장해 두는 건물 지도
+map_cache/

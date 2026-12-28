@@ -278,15 +278,15 @@ def get_dong_index(sigungu_cd: str, bjdong_cd: str, api_key: str) -> dict[str, A
 def prefetch_dongs_for_spbd(
     spbd_raw: list[dict[str, Any]],
     wait: bool = True,
-) -> tuple[dict[tuple[str, str], dict[str, Any]], bool]:
+) -> tuple[dict[tuple[str, str], dict[str, Any]], bool, bool]:
     """SPBD 피처 목록의 `bd_mgt_sn`에서 법정동 코드들을 추출해 병렬로 일괄 로드한다.
 
     wait가 False면 이미 받아 둔 법정동만 돌려주고 나머지는 뒤에서 계속 받는다.
-    두 번째 값은 아직 받는 중인 법정동이 있는지이다.
+    두 번째 값은 아직 받는 중인 법정동이 있는지, 세 번째 값은 받지 못한 법정동이 없는지이다.
     """
     api_key = load_bldg_hub_key()
     if not api_key:
-        return {}, False
+        return {}, False, True
 
     dong_keys: set[tuple[str, str]] = set()
     for feat in spbd_raw:
@@ -296,12 +296,12 @@ def prefetch_dongs_for_spbd(
             dong_keys.add((sgg, sn[5:10]))
 
     if not dong_keys:
-        return {}, False
+        return {}, False, True
 
     ready = {dk for dk in dong_keys if wait or _is_ready(dk)}
     jobs = {dk: _DONG_POOL.submit(get_dong_index, dk[0], dk[1], api_key) for dk in dong_keys}
     result = {dk: idx for dk in ready if (idx := jobs[dk].result()) is not None}
-    return result, len(ready) < len(dong_keys)
+    return result, len(ready) < len(dong_keys), len(result) == len(ready)
 
 
 def match_building_hub_record(

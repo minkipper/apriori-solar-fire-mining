@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -127,18 +127,9 @@ USABILITY_PREFIX_MAP: dict[str, str] = {
 }
 
 _CACHE_LOCK = threading.Lock()
-_VIEWPORT_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _STATION_CACHE: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
 _WEATHER_CACHE: OrderedDict[tuple[float, float], tuple[float, dict[str, Any]]] = OrderedDict()
 MAX_CACHE_ENTRIES = 64
-
-# 건물 도형은 화면 단위가 아니라 고정된 칸(가로·세로 약 0.9km) 단위로 받아 둔다.
-# 지도를 옮기면 새로 보이는 칸만 요청하면 되고, 같은 칸을 동시에 두 번 요청하지도 않는다.
-TILE_LON = 0.01
-TILE_LAT = 0.008
-MAX_JOBS = 96
-_JOB_POOL = ThreadPoolExecutor(max_workers=8)
-_JOBS: OrderedDict[tuple[Any, ...], Future] = OrderedDict()
 WEATHER_CACHE_TTL_SEC = 600.0
 
 # 화기 취급 · 가연물 업종 브이월드 POI 정의: (검색키워드, 분류라벨, 위험가중치, 허용카테고리토큰, 음식점PCY여부)
@@ -160,7 +151,7 @@ def fetch_fire_prone_pois(
     max_lat: float,
     key: str,
 ) -> list[dict[str, Any]]:
-    """현재 화면 영역(bbox) 내 화기 취급 업소(직화구이·튀김·주점·주유소 등) POI를 병렬 조회한다."""
+    """영역(bbox) 안의 화기 취급 업소(직화구이·튀김·주점·주유소 등) POI를 병렬 조회한다. 실패하면 예외를 던진다."""
     bbox_str = f"{min_lon:.5f},{min_lat:.5f},{max_lon:.5f},{max_lat:.5f}"
 
     def _query_spec(spec: tuple[str, str, int, tuple[str, ...], bool]) -> list[dict[str, Any]]:
@@ -180,13 +171,10 @@ def fetch_fire_prone_pois(
                 "format": "json",
                 "key": key,
             }
-            try:
-                data = _fetch_json("https://api.vworld.kr/req/search?" + urllib.parse.urlencode(params), timeout=8, retries=1)
-                resp = data.get("response", {})
-                items = resp.get("result", {}).get("items", [])
-                total_pages = int(resp.get("page", {}).get("total", "1") or "1")
-            except Exception:
-                break
+            data = _fetch_json("https://api.vworld.kr/req/search?" + urllib.parse.urlencode(params), timeout=8)
+            resp = data.get("response", {})
+            items = resp.get("result", {}).get("items", [])
+            total_pages = int(resp.get("page", {}).get("total", "1") or "1")
 
             for it in items:
                 cat = (it.get("category") or "").strip()
@@ -471,9 +459,12 @@ def _fetch_data_layer_bbox_checked(
     domain: str,
     max_pages: int = 4,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """V-World 2D Data API에서 피처 목록을 수집하며, max_pages 초과 시 ([], True)를 반환한다."""
-    features: list[dict[str, Any]] = []
-    for page in range(1, max_pages + 1):
+    """V-World 2D Data API에서 피처 목록을 수집하며, max_pages 초과 시 ([], True)를 반환한다.
+
+    첫 쪽에서 전체 쪽수를 알아낸 뒤 나머지 쪽은 동시에 요청한다.
+    """
+
+    def fetch_page(page: int) -> tuple[list[dict[str, Any]], int]:
         params = {
             "service": "data",
             "request": "GetFeature",
@@ -486,85 +477,27 @@ def _fetch_data_layer_bbox_checked(
             "crs": "EPSG:4326",
             "format": "json",
         }
-        url = "https://api.vworld.kr/req/data?" + urllib.parse.urlencode(params)
-        data = _fetch_json(url, timeout=20, retries=2)
+        data = _fetch_json("https://api.vworld.kr/req/data?" + urllib.parse.urlencode(params), timeout=20, retries=2)
         resp = data.get("response", {})
         status = resp.get("status")
         if status == "NOT_FOUND":
-            break
+            return [], 0
         if status != "OK":
             err_msg = resp.get("error", {}).get("text", status)
             if "유효한 범위" in str(err_msg) or "10km" in str(err_msg):
-                return [], True
+                return [], max_pages + 1
             raise RuntimeError(f"V-World {layer} 오류: {err_msg}")
-
-        total_pages = int(resp.get("page", {}).get("total", "1") or "1")
-        if total_pages > max_pages:
-            return [], True
-
         batch = resp.get("result", {}).get("featureCollection", {}).get("features", [])
-        features.extend(batch)
-        if page >= total_pages or len(batch) < 1000:
-            break
+        return batch, int(resp.get("page", {}).get("total", "1") or "1")
+
+    features, total_pages = fetch_page(1)
+    if total_pages > max_pages:
+        return [], True
+    if total_pages > 1:
+        with ThreadPoolExecutor(max_workers=total_pages - 1) as pool:
+            for batch, _ in pool.map(fetch_page, range(2, total_pages + 1)):
+                features.extend(batch)
     return features, False
-
-
-def _shared_job(job_key: tuple[Any, ...], fn: Any, *args: Any) -> Future:
-    """같은 요청이 진행 중이거나 이미 끝났으면 그 결과를 함께 쓴다. 실패한 요청은 다시 보낸다."""
-    with _CACHE_LOCK:
-        job = _JOBS.get(job_key)
-        if job is None or (job.done() and job.exception() is not None):
-            job = _JOB_POOL.submit(fn, *args)
-            _JOBS[job_key] = job
-            if len(_JOBS) > MAX_JOBS:
-                _JOBS.popitem(last=False)
-        _JOBS.move_to_end(job_key)
-        return job
-
-
-def _tile_range(bbox: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
-    """영역을 덮는 칸 번호 범위 (x0, y0, x1, y1). 양 끝을 포함한다."""
-    return (
-        math.floor(bbox[0] / TILE_LON),
-        math.floor(bbox[1] / TILE_LAT),
-        math.floor(bbox[2] / TILE_LON),
-        math.floor(bbox[3] / TILE_LAT),
-    )
-
-
-def _tile_jobs(layer: str, tiles: tuple[int, int, int, int], key: str, domain: str) -> list[Future]:
-    x0, y0, x1, y1 = tiles
-    jobs = []
-    for ix in range(x0, x1 + 1):
-        for iy in range(y0, y1 + 1):
-            box = f"{ix * TILE_LON:.5f},{iy * TILE_LAT:.5f},{(ix + 1) * TILE_LON:.5f},{(iy + 1) * TILE_LAT:.5f}"
-            jobs.append(_shared_job((layer, ix, iy), _fetch_data_layer_bbox_checked, layer, box, key, domain, 8))
-    return jobs
-
-
-def _collect_tiles(jobs: list[Future]) -> tuple[list[dict[str, Any]], bool]:
-    """칸별 결과를 모은다. 칸 경계에 걸친 건물은 양쪽에 다 들어 있으므로 하나만 남긴다."""
-    dedup: dict[str, dict[str, Any]] = {}
-    for job in jobs:
-        features, truncated = job.result()
-        if truncated:
-            return [], True
-        for feat in features:
-            fid = str(feat.get("id") or "") or json.dumps(feat.get("geometry"), sort_keys=True)
-            dedup[fid] = feat
-    return list(dedup.values()), False
-
-
-def _poi_job(tiles: tuple[int, int, int, int], key: str) -> Future:
-    """화면을 덮는 칸 범위의 화기 취급 업소. 더 넓은 범위를 이미 받아 두었으면 그것을 쓴다."""
-    x0, y0, x1, y1 = tiles
-    with _CACHE_LOCK:
-        for (kind, *rng), job in _JOBS.items():
-            if kind == "poi" and rng[0] <= x0 and rng[1] <= y0 and rng[2] >= x1 and rng[3] >= y1:
-                if not (job.done() and job.exception() is not None):
-                    return job
-    box = (x0 * TILE_LON, y0 * TILE_LAT, (x1 + 1) * TILE_LON, (y1 + 1) * TILE_LAT)
-    return _shared_job(("poi", *tiles), fetch_fire_prone_pois, *box, key)
 
 
 def _fetch_data_layer_bbox(
@@ -717,37 +650,30 @@ def search_vworld_places(query: str, size: int = 8) -> list[dict[str, Any]]:
     return results[:size]
 
 
-def fetch_nearby_fire_stations(
-    min_lon: float,
-    min_lat: float,
-    max_lon: float,
-    max_lat: float,
-    key: str,
-) -> list[dict[str, Any]]:
-    """현재 영역 주변의 실제 119안전센터·소방서를 브이월드 POI 검색으로 조회한다."""
-    c_lat = (min_lat + max_lat) * 0.5
-    c_lon = (min_lon + max_lon) * 0.5
-    q_lat = round(c_lat, 1)
-    q_lon = round(c_lon, 1)
+def fetch_nearby_fire_stations(q_lon: float, q_lat: float, key: str) -> tuple[list[dict[str, Any]], bool]:
+    """소수점 한 자리로 맞춘 위치 주변의 실제 119안전센터·소방서를 브이월드 POI 검색으로 조회한다.
+
+    두 번째 값이 False면 검색에 실패해 일부만 담긴 결과라서 저장해 두면 안 된다.
+    """
     cache_key = f"{q_lat}:{q_lon}"
 
     with _CACHE_LOCK:
         if cache_key in _STATION_CACHE:
             _STATION_CACHE.move_to_end(cache_key)
-            return _STATION_CACHE[cache_key]
+            return _STATION_CACHE[cache_key], True
 
     stations: list[dict[str, Any]] = []
     seen_names: set[str] = set()
 
     # 조치원 인근이면 검증된 소방거점 기본 포함
-    if 36.54 <= c_lat <= 36.66 and 127.22 <= c_lon <= 127.36:
+    if (q_lon, q_lat) == (127.3, 36.6):
         for st in JOCHIWON_FIRE_STATIONS:
             stations.append(dict(st))
             seen_names.add(st["name"])
 
     search_bbox = f"{q_lon - 0.11:.5f},{q_lat - 0.09:.5f},{q_lon + 0.11:.5f},{q_lat + 0.09:.5f}"
 
-    def _query_station_kw(kw: str) -> list[dict[str, Any]]:
+    def _query_station_kw(kw: str) -> list[dict[str, Any]] | None:
         params = {
             "service": "search",
             "request": "search",
@@ -765,13 +691,13 @@ def fetch_nearby_fire_stations(
             data = _fetch_json("https://api.vworld.kr/req/search?" + urllib.parse.urlencode(params), timeout=8, retries=1)
             return data.get("response", {}).get("result", {}).get("items", [])
         except Exception:
-            return []
+            return None
 
     with ThreadPoolExecutor(max_workers=2) as st_pool:
         batches = list(st_pool.map(_query_station_kw, ("119안전센터", "소방서")))
 
     for items in batches:
-        for it in items:
+        for it in items or []:
             title = (it.get("title") or "").replace("<b>", "").replace("</b>", "").strip()
             cat = it.get("category") or ""
             if not title or title in seen_names:
@@ -806,11 +732,13 @@ def fetch_nearby_fire_stations(
             "source": "광역 기본 거점",
         })
 
+    if None in batches:
+        return stations, False
     with _CACHE_LOCK:
         _STATION_CACHE[cache_key] = stations
         if len(_STATION_CACHE) > MAX_CACHE_ENTRIES:
             _STATION_CACHE.popitem(last=False)
-    return stations
+    return stations, True
 
 
 def synthesize_hydrants_for_bbox(
@@ -1640,136 +1568,3 @@ def fuse_and_score_vworld_features(
         "bldg_raw_count": len(bldg_raw),
     }
     return out_features, stats
-
-
-def get_viewport_dataset(
-    min_lon: float,
-    min_lat: float,
-    max_lon: float,
-    max_lat: float,
-    quick: bool = False,
-) -> dict[str, Any]:
-    """전국 임의의 화면 영역(bbox)에 대해 브이월드 건물 + 인근 119안전센터 + 화기업소 POI + PCY 장바구니를 실시간 반환한다.
-
-    quick이면 건물 도형이 오는 대로 먼저 돌려준다. 아직 안 온 화기 업소나 건축물대장(지붕)이 있으면
-    meta.pending이 True이고, 같은 영역을 quick 없이 다시 요청하면 모두 반영한 결과를 받는다.
-    """
-    key, domain = load_vworld_config()
-    if not key:
-        raise RuntimeError(".env에 VWORLD_API_KEY가 설정되어 있지 않습니다.")
-
-    q_bbox = (round(min_lon, 4), round(min_lat, 4), round(max_lon, 4), round(max_lat, 4))
-    cache_key = f"{q_bbox[0]},{q_bbox[1]},{q_bbox[2]},{q_bbox[3]}"
-
-    with _CACHE_LOCK:
-        if cache_key in _VIEWPORT_CACHE:
-            _VIEWPORT_CACHE.move_to_end(cache_key)
-            return _VIEWPORT_CACHE[cache_key]
-
-    # 화면 가장자리 건물의 인접 밀집도(30m)·화기업소(28m)가 경계에서 잘리지 않도록 실제 거리(+100m) 확장 조회
-    mid_lat = (q_bbox[1] + q_bbox[3]) * 0.5
-    pad_lat = 100.0 / M_PER_DEG_LAT
-    pad_lon = 100.0 / (111320.0 * max(0.2, math.cos(math.radians(mid_lat))))
-    pad_bbox = (
-        round(q_bbox[0] - pad_lon, 5),
-        round(q_bbox[1] - pad_lat, 5),
-        round(q_bbox[2] + pad_lon, 5),
-        round(q_bbox[3] + pad_lat, 5),
-    )
-    t0 = time.perf_counter()
-
-    # V-World 단일 BOX 요청 면적 한도(10km²) 초과 시 즉시 미표시(확대 안내) 반환
-    width_km = (pad_bbox[2] - pad_bbox[0]) * 111.32 * max(0.2, math.cos(math.radians(mid_lat)))
-    height_km = (pad_bbox[3] - pad_bbox[1]) * 110.968
-    if (width_km * height_km) > 9.6:
-        return {
-            "too_many": True,
-            "message": "지도를 확대하면 화재 위험도를 볼 수 있습니다.",
-            "buildings": {"type": "FeatureCollection", "features": []},
-            "stations": [],
-            "meta": {"too_many": True, "total_buildings": 0, "elapsed_sec": 0.0, "station_count": 0},
-        }
-
-    # 한 칸이 8,000건을 넘거나 화면 전체가 8,000건을 넘으면 일부만 보여 주지 않고 확대를 안내한다
-    tiles = _tile_range(pad_bbox)
-    spbd_jobs = _tile_jobs("LT_C_SPBD", tiles, key, domain)
-    bldg_jobs = _tile_jobs("LT_C_BLDGINFO", tiles, key, domain)
-    station_job = _JOB_POOL.submit(fetch_nearby_fire_stations, q_bbox[0], q_bbox[1], q_bbox[2], q_bbox[3], key)
-    poi_job = _poi_job(tiles, key)
-    spbd_raw, spbd_trunc = _collect_tiles(spbd_jobs)
-    bldg_raw, bldg_trunc = _collect_tiles(bldg_jobs)
-    stations = station_job.result()
-    t_shapes = time.perf_counter()
-
-    if spbd_trunc or bldg_trunc or len(spbd_raw) > 8000 or len(bldg_raw) > 8000:
-        elapsed = round(time.perf_counter() - t0, 2)
-        overflow_payload: dict[str, Any] = {
-            "too_many": True,
-            "message": "지도를 확대하면 화재 위험도를 볼 수 있습니다.",
-            "buildings": {
-                "type": "FeatureCollection",
-                "metadata": {"too_many": True, "building_count": 0, "elapsed_sec": elapsed, "bbox": list(q_bbox)},
-                "features": [],
-            },
-            "stations": [],
-            "meta": {"too_many": True, "total_buildings": 0, "elapsed_sec": elapsed, "station_count": 0},
-        }
-        with _CACHE_LOCK:
-            _VIEWPORT_CACHE[cache_key] = overflow_payload
-            if len(_VIEWPORT_CACHE) > MAX_CACHE_ENTRIES:
-                _VIEWPORT_CACHE.popitem(last=False)
-        return overflow_payload
-
-    from scripts import bldg_hub_service
-
-    pending = quick and not poi_job.done()
-    fire_pois = [] if pending else poi_job.result()
-    hub_dongs, hub_pending = bldg_hub_service.prefetch_dongs_for_spbd(spbd_raw, wait=not quick)
-    pending = pending or hub_pending
-    t_extra = time.perf_counter()
-    features, stats = fuse_and_score_vworld_features(
-        spbd_raw=spbd_raw,
-        bldg_raw=bldg_raw,
-        fire_stations=stations,
-        hydrants=None,
-        fire_pois=fire_pois,
-        viewport_bounds=q_bbox,
-        hub_dongs=hub_dongs,
-    )
-    elapsed = round(time.perf_counter() - t0, 2)
-    # 느릴 때 어디서 걸리는지 서버 창에서 바로 볼 수 있게 남긴다
-    print(
-        f"[건물 {stats['total_buildings']:,}채] 도형 {t_shapes - t0:.1f}초, 가게·대장 {t_extra - t_shapes:.1f}초, "
-        f"점수 계산 {time.perf_counter() - t_extra:.1f}초" + (" (가게·대장은 이어서 받는 중)" if pending else ""),
-        flush=True,
-    )
-
-    payload = {
-        "buildings": {
-            "type": "FeatureCollection",
-            "metadata": {
-                "source_mode": "브이월드 실시간(LT_C_SPBD + LT_C_BLDGINFO)",
-                "building_count": stats["total_buildings"],
-                "ledger_matched": stats["ledger_matched"],
-                "elapsed_sec": elapsed,
-                "bbox": list(q_bbox),
-            },
-            "features": features,
-        },
-        "stations": stations,
-        "meta": {
-            **stats,
-            "elapsed_sec": elapsed,
-            "station_count": len(stations),
-            "pending": pending,
-        },
-    }
-    if pending:
-        return payload
-
-    with _CACHE_LOCK:
-        _VIEWPORT_CACHE[cache_key] = payload
-        if len(_VIEWPORT_CACHE) > MAX_CACHE_ENTRIES:
-            _VIEWPORT_CACHE.popitem(last=False)
-
-    return payload
