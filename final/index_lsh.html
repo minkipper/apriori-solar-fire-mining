@@ -158,9 +158,21 @@
       </div>
       <button id="btn-close-sim" class="close-btn" type="button" aria-label="건물 카드로 돌아가기">✕</button>
     </div>
-    <div id="sim-result" aria-live="polite"></div>
-    <button id="btn-replay-sim" class="sim-btn" type="button">다시 보기</button>
-    <p class="muted-note sim-note">건물 사이 거리만 본 결과예요. 실제로 번지는지는 바람, 창문, 외벽, 불 끄는 속도에 따라 달라요. 기준은 소방시설법 시행규칙 제17조의 ‘연소 우려가 있는 구조’ 거리(1층 6m, 2층 이상 10m)예요.</p>
+    <p class="sim-from"><i></i><span id="sim-from"></span></p>
+    <div class="sim-now">
+      <p><span>불이 난 뒤</span><strong id="sim-min">0</strong>분</p>
+      <p><span>이어질 수 있는 건물</span><strong id="sim-count">0</strong>동</p>
+    </div>
+    <div class="sim-player">
+      <button id="btn-sim-play" type="button" aria-label="재생하기"><i></i></button>
+      <div class="sim-line">
+        <div id="sim-chart" class="sim-chart"></div>
+        <input id="sim-time" type="range" min="0" max="60" step="any" value="0" aria-label="불이 난 뒤 지난 시간">
+        <p class="sim-scale" aria-hidden="true"><span>0분</span><span>20분</span><span>40분</span><span>60분</span></p>
+      </div>
+    </div>
+    <div id="sim-final" class="sim-final" aria-live="polite"></div>
+    <p class="muted-note sim-note">시간은 일본에서 쓰여 온 하마다 식으로 계산한 어림값이에요. 바람이 없고 아무도 불을 끄지 않는다고 봤어요. 바람이 불면 더 빨리 번질 수 있어요. 이어지는 거리는 소방시설법 시행규칙 제17조의 ‘연소 우려가 있는 구조’ 기준(1층 6m, 2층 이상 10m)이에요.</p>
   </aside>
   <div class="panel-empty">
     <ol>
