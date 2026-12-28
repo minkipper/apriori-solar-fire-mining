@@ -30,7 +30,7 @@ if str(ROOT_DIR) not in sys.path:
 if str(BUNDLE_DIR) not in sys.path:
     sys.path.insert(0, str(BUNDLE_DIR))
 
-from scripts import vworld_service  # noqa: E402
+from scripts import building_tiles, vworld_service  # noqa: E402
 
 SOLAR_API_URL = "https://api.upstage.ai/v1/chat/completions"
 DEFAULT_SOLAR_MODELS = ("solar-pro4", "solar-pro3", "solar-pro2")
@@ -313,11 +313,15 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
 
     def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            # 지도를 옮기면 브라우저가 앞의 요청을 끊는다. 받을 사람이 없을 뿐이므로 넘어간다
+            self.close_connection = True
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -361,30 +365,18 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"error": str(exc), "items": []}, status=502)
             return
 
-        if path == "/api/vworld/buildings":
-            raw_bbox = (qs.get("bbox", [""])[0] or "").strip()
+        if path == "/api/buildings/tile":
             try:
-                parts = [float(x) for x in raw_bbox.split(",")]
-                if len(parts) != 4:
-                    raise ValueError("bbox는 minLon,minLat,maxLon,maxLat 형식이어야 합니다.")
-                min_lon, min_lat, max_lon, max_lat = parts
-                if max_lon <= min_lon or max_lat <= min_lat:
-                    raise ValueError("유효하지 않은 bbox 범위입니다.")
-                if (max_lon - min_lon) > 0.065 or (max_lat - min_lat) > 0.055:
-                    self._send_json(
-                        {"error": "조회 영역이 너무 넓습니다. 지도를 조금 더 확대(줌 16 이상)해 주세요."},
-                        status=400,
-                    )
-                    return
-            except ValueError as exc:
-                self._send_json({"error": str(exc)}, status=400)
+                ix, iy = int(qs.get("x", [""])[0]), int(qs.get("y", [""])[0])
+                if not (12400 <= ix <= 13200 and 4100 <= iy <= 4875):
+                    raise ValueError
+            except ValueError:
+                self._send_json({"error": "지도 칸 번호가 올바르지 않습니다."}, status=400)
                 return
 
             try:
-                result = vworld_service.get_viewport_dataset(
-                    min_lon, min_lat, max_lon, max_lat, quick=qs.get("quick") == ["1"]
-                )
-                self._send_json(result)
+                full = qs.get("full") == ["1"]
+                self._send_json(building_tiles.get_tile(ix, iy, full=full, have=qs.get("have", [""])[0]))
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=502)
             return
@@ -497,12 +489,14 @@ def main(default_path: str = "") -> None:
             daemon=True,
         ).start()
 
+    threading.Thread(target=building_tiles.save_home_area, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n서버를 종료합니다.")
     finally:
         server.server_close()
+        building_tiles.shutdown()
 
 
 if __name__ == "__main__":

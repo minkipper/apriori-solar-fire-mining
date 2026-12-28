@@ -5,7 +5,10 @@
   const DEFAULT_CENTER = [36.6014, 127.2993];
   // 배경지도가 없어 건물이 안 보이는 배율은 빈 화면이 되므로, 건물이 항상 나오는 배율까지만 줄일 수 있게 한다
   const MIN_ZOOM = 17;
-  const MAX_CACHE_SIZE = 40;
+  // 건물을 나눠 받는 칸의 크기. scripts/building_tiles.py와 같아야 한다
+  const TILE_LON = 0.01;
+  const TILE_LAT = 0.008;
+  const MAX_TILES = 36;
 
   // 두 기준이 같은 색을 쓴다. 진할수록 위험하고, 빨강과 초록을 구분하기 어려운 사람도 진하기로 읽을 수 있다.
   const RISK_COLORS = ["#e0705a", "#f0a064", "#f6ca85", "#fae5c0", "#f6f3ea"];
@@ -38,8 +41,6 @@
     pcyData: null,
     casualtyTree: null,
     riskMode: "casualty",
-    currentBuildings: null,
-    currentMeta: null,
     weatherMode: "live",
     temperature: null,
     timeItem: "시간대:주간(06-18)",
@@ -58,7 +59,7 @@
     layerById: new Map(),
     pcyCache: new Map(),
     casualtyCache: new Map(),
-    viewportCache: new Map(),
+    tiles: new Map(),
     lshCache: new Map(),
     aiChecklistCache: new Map(),
   };
@@ -127,7 +128,6 @@
   const stationGroup = L.layerGroup().addTo(map);
   const pinGroup = L.layerGroup().addTo(map);
 
-  let buildingLayer = null;
   let moveTimer = null;
   let abortCtrl = null;
 
@@ -367,7 +367,6 @@
       else next[b.dataset.k] = b.dataset.v;
       if (Object.keys(next).length) answers.set(raw.id, next);
       else answers.delete(raw.id);
-      state.layerById.get(raw.id)?.setTooltipContent(buildBuildingTooltip(raw));
       showInfoCard(feature);
     }));
   }
@@ -914,31 +913,32 @@
     if (history.state?.card) history.back();
   }
 
-  function renderBuildings(geojson) {
-    state.currentBuildings = geojson;
-    buildingGroup.clearLayers();
-    state.layerById.clear();
-    buildingLayer = null;
-
-    if (!geojson || !Array.isArray(geojson.features)) return;
-
-    buildingLayer = L.geoJSON(geojson, {
+  // 지도 한 칸의 건물을 그린다. 이미 그린 칸이면 바꿔 그린다
+  function drawTile(tile, data) {
+    removeTile(tile.key);
+    const layer = L.geoJSON({ type: "FeatureCollection", features: data.features }, {
       renderer: canvasRenderer,
       style: (f) => styleBuilding(f, false),
-      onEachFeature: (feature, layer) => {
+      onEachFeature: (feature, shape) => {
         const p = feature.properties;
-        state.layerById.set(p.id, layer);
-
-        const tip = buildBuildingTooltip(p);
-        layer.bindTooltip(tip, { sticky: true, direction: "top", className: "bldg-tooltip", offset: [0, -6] });
-
-        layer.on({
-          mouseover: () => layer.setStyle(styleBuilding(feature, true)),
-          mouseout: () => layer.setStyle(styleBuilding(feature, false)),
+        state.layerById.set(p.id, shape);
+        shape.bindTooltip(() => buildBuildingTooltip(p), { sticky: true, direction: "top", className: "bldg-tooltip", offset: [0, -6] });
+        shape.on({
+          mouseover: () => shape.setStyle(styleBuilding(feature, true)),
+          mouseout: () => shape.setStyle(styleBuilding(feature, false)),
           click: () => showInfoCard(feature),
         });
       },
     }).addTo(buildingGroup);
+    state.tiles.set(tile.key, { ...tile, layer, digest: data.digest, stations: data.stations, pending: data.pending, final: !data.pending && !data.stale });
+  }
+
+  function removeTile(key) {
+    const tile = state.tiles.get(key);
+    if (!tile) return;
+    tile.layer.eachLayer((shape) => state.layerById.delete(shape.feature.properties.id));
+    buildingGroup.removeLayer(tile.layer);
+    state.tiles.delete(key);
   }
 
   // ───── 범례: 지금 색상 모드에서 각 색이 무슨 뜻인지 ─────
@@ -1164,134 +1164,136 @@
   }
 
   function restyleAll() {
-    if (!buildingLayer) return;
-    buildingLayer.eachLayer((layer) => {
-      const feature = layer.feature;
-      const p = feature.properties;
-      layer.setStyle(styleBuilding(feature, false));
-      layer.setTooltipContent(buildBuildingTooltip(p));
-    });
+    state.layerById.forEach((shape) => shape.setStyle(styleBuilding(shape.feature, false)));
     if (state.selectedId !== null && state.layerById.has(state.selectedId)) {
       showInfoCard(state.layerById.get(state.selectedId).feature);
     }
   }
 
-  function renderStations(stations) {
+  function renderStations() {
+    const stations = new Map();
+    state.tiles.forEach((tile) => tile.stations.forEach((st) => stations.set(`${st.name}${st.lat}`, st)));
     stationGroup.clearLayers();
-    (stations || []).forEach((st) => {
+    stations.forEach((st) => {
       const marker = L.marker([st.lat, st.lon], {
         icon: L.divIcon({
           className: "station-pin",
-          html: `🚒 ${st.name}`,
+          html: `🚒 ${escapeHtml(st.name)}`,
           iconSize: null,
         }),
       });
-      marker.bindPopup(`<strong>${st.name}</strong><br/>${st.address || ""}`);
+      marker.bindPopup(`<strong>${escapeHtml(st.name)}</strong><br/>${escapeHtml(st.address || "")}`);
       marker.addTo(stationGroup);
     });
     if (state.showStations && !map.hasLayer(stationGroup)) stationGroup.addTo(map);
     if (!state.showStations && map.hasLayer(stationGroup)) map.removeLayer(stationGroup);
   }
 
-  function setCache(key, data) {
-    if (state.viewportCache.has(key)) state.viewportCache.delete(key);
-    state.viewportCache.set(key, data);
-    if (state.viewportCache.size > MAX_CACHE_SIZE) {
-      const oldest = state.viewportCache.keys().next().value;
-      state.viewportCache.delete(oldest);
-    }
-  }
-
-  function applyViewportData(data) {
-    const keepId = state.selectedId;
-    state.currentMeta = data.meta || {};
-    if (data.too_many) {
-      closeInfoCard();
-      state.currentBuildings = null;
-      buildingGroup.clearLayers();
-      stationGroup.clearLayers();
-      state.layerById.clear();
-      buildingLayer = null;
-      setHint("건물이 너무 많아요. 조금 확대해 주세요.");
-      return;
-    }
-    setHint(data.buildings?.features?.length ? "" : "이 화면에는 건물 자료가 없어요. 지도를 옮기거나 주소를 검색해 주세요.");
-    renderBuildings(data.buildings);
-    renderStations(data.stations);
-    // 지도를 조금 움직여도 보던 건물 카드는 그대로 둔다
-    const found = findSearched();
-    if (found) showInfoCard(found);
-    else if (state.layerById.has(keepId)) showInfoCard(state.layerById.get(keepId).feature);
-    else if (keepId !== null) closeInfoCard();
-  }
-
-  // 검색한 지점을 품은 건물을 찾는다. 없으면 가까운 건물로 짐작하지 않고 지도만 옮긴다.
-  function findSearched() {
+  // 주소를 검색해서 온 자리에 있는 건물을 찾아 카드를 연다. 화면의 칸이 다 왔는데도 없으면 점으로 표시한다
+  function openSearched(allLoaded) {
     const pt = state.searchedPoint;
-    state.searchedPoint = null;
-    if (!pt) return null;
+    if (!pt) return;
     pinGroup.clearLayers();
-    if (!state.currentBuildings) return null;
     const inside = (ring) =>
       ring.reduce((hit, [x, y], i) => {
         const [x0, y0] = ring[(i + ring.length - 1) % ring.length];
         return y > pt.lat !== y0 > pt.lat && pt.lon < ((x0 - x) * (pt.lat - y)) / (y0 - y) + x ? !hit : hit;
       }, false);
-    const hit = state.currentBuildings.features.find(({ geometry: g }) =>
+    const found = [...state.layerById.values()].find(({ feature: { geometry: g } }) =>
       (g.type === "MultiPolygon" ? g.coordinates : [g.coordinates]).some((poly) => inside(poly[0]))
     );
-    if (!hit) {
+    if (found) {
+      state.searchedPoint = null;
+      showInfoCard(found.feature);
+    } else if (allLoaded) {
+      state.searchedPoint = null;
+      closeInfoCard();
       // 배경지도가 없으므로 찾은 자리를 점으로 찍어 준다
       L.circleMarker([pt.lat, pt.lon], { radius: 7, color: "#fff", weight: 2, fillColor: "#24344d", fillOpacity: 1 })
         .bindTooltip(escapeHtml(pt.title), { permanent: true, direction: "top", className: "bldg-tooltip", offset: [0, -8] })
         .addTo(pinGroup);
       setHint("검색한 곳이에요. 가까운 건물을 눌러 보세요.");
     }
-    return hit;
   }
 
-  async function fetchViewportBuildings() {
+  // 지금 화면에 걸친 칸을 가운데에서 가까운 순서로
+  function visibleTiles() {
     const b = map.getBounds();
-    const bbox = [
-      b.getWest().toFixed(4),
-      b.getSouth().toFixed(4),
-      b.getEast().toFixed(4),
-      b.getNorth().toFixed(4),
-    ].join(",");
+    const c = map.getCenter();
+    const tiles = [];
+    for (let x = Math.floor(b.getWest() / TILE_LON); x <= Math.floor(b.getEast() / TILE_LON); x++) {
+      for (let y = Math.floor(b.getSouth() / TILE_LAT); y <= Math.floor(b.getNorth() / TILE_LAT); y++) {
+        const far = Math.hypot((x + 0.5) * TILE_LON - c.lng, (y + 0.5) * TILE_LAT - c.lat);
+        tiles.push({ key: `${x},${y}`, x, y, far });
+      }
+    }
+    return tiles.sort((a, b2) => a.far - b2.far);
+  }
 
-    // 먼저 보던 화면의 늦은 응답이 지금 화면을 덮어쓰지 않게 끊는다
+  async function fetchTile(tile, query, signal) {
+    const resp = await fetch(`/api/buildings/tile?x=${tile.x}&y=${tile.y}${query}`, { signal });
+    const data = await resp.json();
+    if (!resp.ok || data.error) throw new Error(data.error || resp.status);
+    return data;
+  }
+
+  // 화면에 걸친 칸 가운데 아직 없는 칸만 받는다. 저장된 칸은 바로 뜨고, 없던 칸은 건물부터 뜬다.
+  // 다 그린 뒤에 덜 온 정보나 하루 지난 칸을 다시 확인해서, 달라진 칸만 바꿔 그린다.
+  async function loadVisibleTiles() {
     if (abortCtrl) abortCtrl.abort();
-    if (state.viewportCache.has(bbox)) {
-      applyViewportData(state.viewportCache.get(bbox));
-      return;
-    }
-
     abortCtrl = new AbortController();
-    setHint("건물을 불러오는 중이에요…");
     const { signal } = abortCtrl;
-    const load = async (quick) => {
-      const resp = await fetch(`/api/vworld/buildings?bbox=${encodeURIComponent(bbox)}${quick}`, { signal });
-      const data = await resp.json();
-      if (!resp.ok || data.error) {
-        setHint(`건물을 불러오지 못했어요. 지도를 조금 움직이면 다시 시도해요. (${data.error || resp.status})`);
-        return null;
-      }
-      applyViewportData(data);
-      return data;
-    };
+    const tiles = visibleTiles();
+    const missing = tiles.filter((t) => !state.tiles.has(t.key));
+    let failed = null;
 
-    try {
-      // 건물부터 먼저 그리고, 늦게 오는 지붕(건축물대장)과 주변 가게 정보는 오는 대로 반영한다
-      let data = await load("&quick=1");
-      if (data?.meta?.pending) {
-        setHint("지붕과 주변 가게 정보를 더하는 중이에요. 색이 조금 바뀔 수 있어요.");
-        data = await load("");
-      }
-      if (data) setCache(bbox, data);
-    } catch (err) {
-      if (err.name === "AbortError") return;
-      setHint(`건물을 불러오지 못했어요. 서버가 켜져 있는지 확인해 주세요. (${err.message})`);
+    // 멀리 지나온 칸은 지워서 지도가 무거워지지 않게 한다(보던 카드의 건물이 있는 칸은 남긴다)
+    const keep = new Set(tiles.map((t) => t.key));
+    for (const [key, tile] of state.tiles) {
+      if (state.tiles.size + missing.length <= MAX_TILES) break;
+      const holdsCard = tile.layer.getLayers().some((shape) => shape.feature.properties.id === state.selectedId);
+      if (!keep.has(key) && !holdsCard) removeTile(key);
     }
+
+    if (missing.length) setHint("건물을 불러오는 중이에요…");
+    await Promise.all(missing.map(async (tile) => {
+      try {
+        const data = await fetchTile(tile, "", signal);
+        if (signal.aborted) return;
+        drawTile(tile, data);
+        openSearched(false);
+      } catch (err) {
+        if (err.name !== "AbortError") failed = err;
+      }
+    }));
+    if (signal.aborted) return;
+    renderStations();
+    setHint(
+      failed ? `건물을 다 불러오지 못했어요. 지도를 조금 움직이면 다시 시도해요. (${failed.message})`
+        : tiles.some((t) => state.tiles.get(t.key)?.layer.getLayers().length) ? ""
+          : "이 화면에는 건물 자료가 없어요. 지도를 옮기거나 주소를 검색해 주세요."
+    );
+    openSearched(!failed);
+
+    const unsure = tiles.filter((t) => state.tiles.has(t.key) && !state.tiles.get(t.key).final);
+    if (!unsure.length) return;
+    const tell = missing.length > 0 && !failed && unsure.some((t) => state.tiles.get(t.key).pending);
+    if (tell) setHint("지붕과 주변 가게 정보를 더하는 중이에요. 색이 조금 바뀔 수 있어요.");
+    await Promise.all(unsure.map(async (tile) => {
+      try {
+        const old = state.tiles.get(tile.key);
+        const data = await fetchTile(tile, `&full=1&have=${old.digest}`, signal);
+        if (signal.aborted) return;
+        if (data.same) old.final = true;
+        else drawTile(tile, data);
+        // 카드로 보던 건물이면 새 정보로 다시 채운다
+        const shape = data.same ? null : state.layerById.get(state.selectedId);
+        if (shape) showInfoCard(shape.feature);
+      } catch {
+        // 확인에 실패해도 이미 그린 건물은 그대로 둔다. 지도를 움직이면 다시 확인한다
+      }
+    }));
+    if (tell && !signal.aborted) setHint("");
   }
 
   async function runSearch() {
@@ -1441,7 +1443,7 @@
       state.lastWeatherLon = c.lng;
       if (force || state.weatherMode === "live") {
         applyLiveWeatherData(w);
-        if (state.currentBuildings) restyleAll();
+        restyleAll();
       }
     } catch {
       if (state.temperature === null) updateWeatherBanner();
@@ -1565,7 +1567,7 @@
     map.on("moveend", () => {
       clearTimeout(moveTimer);
       moveTimer = setTimeout(() => {
-        fetchViewportBuildings();
+        loadVisibleTiles();
         fetchLiveWeatherForCenter(false);
       }, 200);
     });
@@ -1597,7 +1599,7 @@
     // 날씨 응답이 늦어도 건물을 먼저 보여 준다. 날씨가 오면 색을 다시 칠한다
     fetchLiveWeatherForCenter(true);
     if (!state.casualtyTree) setMode("property");
-    await fetchViewportBuildings();
+    await loadVisibleTiles();
   }
 
   init();
