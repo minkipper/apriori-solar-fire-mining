@@ -1,0 +1,338 @@
+{
+  "discard": {
+    "fires": 150893,
+    "distinct_baskets": 15523,
+    "items": 37,
+    "mean_items": 8.1,
+    "most_common_basket": [
+      [
+        "건물규모:고층(6+)",
+        "계절:여름",
+        "구조(기둥벽):철근콘크리트조",
+        "구조(지붕):슬라브가",
+        "습도:습함(60+)",
+        "시간대:주간(06-18)",
+        "장소대:주거",
+        "장소중:공동주택",
+        "출동도착:7분미만"
+      ],
+      1384
+    ]
+  },
+  "similar_vote": {
+    "tune_2023": {
+      "50": {
+        "property": {
+          "auc": 0.7487,
+          "auc_ci95": [
+            0.7356,
+            0.7619
+          ],
+          "top10_hit_rate": 0.2622,
+          "top10_vs_base": 3.61,
+          "distinct_scores": 2058
+        },
+        "casualty": {
+          "auc": 0.5887,
+          "auc_ci95": [
+            0.5727,
+            0.6048
+          ],
+          "top10_hit_rate": 0.085,
+          "top10_vs_base": 1.55,
+          "distinct_scores": 1541
+        }
+      },
+      "100": {
+        "property": {
+          "auc": 0.7566,
+          "auc_ci95": [
+            0.7436,
+            0.7697
+          ],
+          "top10_hit_rate": 0.2669,
+          "top10_vs_base": 3.67,
+          "distinct_scores": 3111
+        },
+        "casualty": {
+          "auc": 0.5939,
+          "auc_ci95": [
+            0.5778,
+            0.6099
+          ],
+          "top10_hit_rate": 0.0874,
+          "top10_vs_base": 1.6,
+          "distinct_scores": 2333
+        }
+      },
+      "300": {
+        "property": {
+          "auc": 0.761,
+          "auc_ci95": [
+            0.7481,
+            0.774
+          ],
+          "top10_hit_rate": 0.2704,
+          "top10_vs_base": 3.72,
+          "distinct_scores": 5160
+        },
+        "casualty": {
+          "auc": 0.6053,
+          "auc_ci95": [
+            0.5892,
+            0.6213
+          ],
+          "top10_hit_rate": 0.0975,
+          "top10_vs_base": 1.78,
+          "distinct_scores": 4362
+        }
+      },
+      "1000": {
+        "property": {
+          "auc": 0.7607,
+          "auc_ci95": [
+            0.7477,
+            0.7737
+          ],
+          "top10_hit_rate": 0.2668,
+          "top10_vs_base": 3.67,
+          "distinct_scores": 6270
+        },
+        "casualty": {
+          "auc": 0.6089,
+          "auc_ci95": [
+            0.5928,
+            0.625
+          ],
+          "top10_hit_rate": 0.0983,
+          "top10_vs_base": 1.8,
+          "distinct_scores": 5999
+        }
+      }
+    },
+    "test_2024_2025": {
+      "50": {
+        "property": {
+          "auc": 0.7508,
+          "auc_ci95": [
+            0.7416,
+            0.76
+          ],
+          "top10_hit_rate": 0.2749,
+          "top10_vs_base": 3.6,
+          "distinct_scores": 2538
+        },
+        "casualty": {
+          "auc": 0.5975,
+          "auc_ci95": [
+            0.5863,
+            0.6087
+          ],
+          "top10_hit_rate": 0.101,
+          "top10_vs_base": 1.75,
+          "distinct_scores": 1880
+        }
+      },
+      "100": {
+        "property": {
+          "auc": 0.7562,
+          "auc_ci95": [
+            0.747,
+            0.7653
+          ],
+          "top10_hit_rate": 0.2779,
+          "top10_vs_base": 3.64,
+          "distinct_scores": 3943
+        },
+        "casualty": {
+          "auc": 0.61,
+          "auc_ci95": [
+            0.5987,
+            0.6212
+          ],
+          "top10_hit_rate": 0.1012,
+          "top10_vs_base": 1.75,
+          "distinct_scores": 2914
+        }
+      },
+      "300": {
+        "property": {
+          "auc": 0.76,
+          "auc_ci95": [
+            0.7509,
+            0.7691
+          ],
+          "top10_hit_rate": 0.278,
+          "top10_vs_base": 3.64,
+          "distinct_scores": 6850
+        },
+        "casualty": {
+          "auc": 0.6209,
+          "auc_ci95": [
+            0.6097,
+            0.6321
+          ],
+          "top10_hit_rate": 0.1094,
+          "top10_vs_base": 1.9,
+          "distinct_scores": 5549
+        }
+      },
+      "1000": {
+        "property": {
+          "auc": 0.7602,
+          "auc_ci95": [
+            0.7511,
+            0.7693
+          ],
+          "top10_hit_rate": 0.2725,
+          "top10_vs_base": 3.57,
+          "distinct_scores": 8722
+        },
+        "casualty": {
+          "auc": 0.6182,
+          "auc_ci95": [
+            0.6069,
+            0.6294
+          ],
+          "top10_hit_rate": 0.1083,
+          "top10_vs_base": 1.88,
+          "distinct_scores": 8155
+        }
+      }
+    }
+  },
+  "scale": [
+    {
+      "name": "절반",
+      "fires": 75446,
+      "min_count": 754,
+      "items": 37,
+      "frequent_items": 37,
+      "apriori_pairs": 666,
+      "pcy_pairs": 393,
+      "frequent_pairs": 393,
+      "apriori_sec": 0.809,
+      "pcy_sec": 0.759,
+      "apriori_kb": 3,
+      "pcy_kb": 9
+    },
+    {
+      "name": "지금",
+      "fires": 150893,
+      "min_count": 1508,
+      "items": 37,
+      "frequent_items": 37,
+      "apriori_pairs": 666,
+      "pcy_pairs": 390,
+      "frequent_pairs": 390,
+      "apriori_sec": 1.007,
+      "pcy_sec": 1.603,
+      "apriori_kb": 3,
+      "pcy_kb": 9
+    },
+    {
+      "name": "2배",
+      "fires": 301786,
+      "min_count": 3017,
+      "items": 37,
+      "frequent_items": 37,
+      "apriori_pairs": 666,
+      "pcy_pairs": 390,
+      "frequent_pairs": 390,
+      "apriori_sec": 2.015,
+      "pcy_sec": 3.007,
+      "apriori_kb": 3,
+      "pcy_kb": 9
+    },
+    {
+      "name": "4배",
+      "fires": 603572,
+      "min_count": 6035,
+      "items": 37,
+      "frequent_items": 37,
+      "apriori_pairs": 666,
+      "pcy_pairs": 390,
+      "frequent_pairs": 390,
+      "apriori_sec": 3.999,
+      "pcy_sec": 5.748,
+      "apriori_kb": 3,
+      "pcy_kb": 9
+    },
+    {
+      "name": "조건을 자세히, 최소 1.00%",
+      "fires": 148338,
+      "min_count": 1483,
+      "items": 2448,
+      "frequent_items": 177,
+      "apriori_pairs": 15576,
+      "pcy_pairs": 1289,
+      "frequent_pairs": 1267,
+      "apriori_sec": 3.612,
+      "pcy_sec": 6.247,
+      "apriori_kb": 61,
+      "pcy_kb": 137
+    },
+    {
+      "name": "조건을 자세히, 최소 0.10%",
+      "fires": 148338,
+      "min_count": 148,
+      "items": 2448,
+      "frequent_items": 1228,
+      "apriori_pairs": 753378,
+      "pcy_pairs": 22366,
+      "frequent_pairs": 14267,
+      "apriori_sec": 11.419,
+      "pcy_sec": 8.461,
+      "apriori_kb": 2943,
+      "pcy_kb": 384
+    },
+    {
+      "name": "조건을 자세히, 최소 0.02%",
+      "fires": 148338,
+      "min_count": 29,
+      "items": 2448,
+      "frequent_items": 2089,
+      "apriori_pairs": 2180916,
+      "pcy_pairs": 175445,
+      "frequent_pairs": 61393,
+      "apriori_sec": 13.656,
+      "pcy_sec": 12.37,
+      "apriori_kb": 8519,
+      "pcy_kb": 2178
+    }
+  ],
+  "lsh": [
+    {
+      "bands": 20,
+      "rows": 2,
+      "recall_at_10": 1.0,
+      "compared_share": 0.3988,
+      "ms_per_query": 5.39,
+      "exact_ms_per_query": 11.8
+    },
+    {
+      "bands": 10,
+      "rows": 4,
+      "recall_at_10": 0.9845,
+      "compared_share": 0.0236,
+      "ms_per_query": 0.55,
+      "exact_ms_per_query": 11.8
+    },
+    {
+      "bands": 8,
+      "rows": 5,
+      "recall_at_10": 0.9445,
+      "compared_share": 0.0087,
+      "ms_per_query": 0.21,
+      "exact_ms_per_query": 11.8
+    },
+    {
+      "bands": 5,
+      "rows": 8,
+      "recall_at_10": 0.6135,
+      "compared_share": 0.0016,
+      "ms_per_query": 0.05,
+      "exact_ms_per_query": 11.8
+    }
+  ]
+}
