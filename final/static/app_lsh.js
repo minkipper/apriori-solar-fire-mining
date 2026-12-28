@@ -1233,7 +1233,7 @@
   async function fetchTile(tile, query, signal) {
     const resp = await fetch(`/api/buildings/tile?x=${tile.x}&y=${tile.y}${query}`, { signal });
     const data = await resp.json();
-    if (!resp.ok || data.error) throw new Error(data.error || resp.status);
+    if (!resp.ok || data.error) throw Object.assign(new Error(data.error || resp.status), { noKey: data.no_key });
     return data;
   }
 
@@ -1269,7 +1269,8 @@
     if (signal.aborted) return;
     renderStations();
     setHint(
-      failed ? `건물을 다 불러오지 못했어요. 지도를 조금 움직이면 다시 시도해요. (${failed.message})`
+      failed?.noKey ? failed.message
+        : failed ? `건물을 다 불러오지 못했어요. 지도를 조금 움직이면 다시 시도해요. (${failed.message})`
         : tiles.some((t) => state.tiles.get(t.key)?.layer.getLayers().length) ? ""
           : "이 화면에는 건물 자료가 없어요. 지도를 옮기거나 주소를 검색해 주세요."
     );
@@ -1324,7 +1325,7 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "sr-item";
-        btn.innerHTML = `<strong>${it.title}</strong><span>${it.address || it.category || ""}</span>`;
+        btn.innerHTML = `<strong>${escapeHtml(it.title)}</strong><span>${escapeHtml(it.address || it.category || "")}</span>`;
         btn.addEventListener("click", () => {
           el.searchResults.classList.add("hidden");
           el.searchInput.blur();
