@@ -95,6 +95,18 @@ def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
             )
         cases_block = "\n- 실제 과거 유사 화재 사례 (지역 이력 + MinHash·LSH 매칭):\n" + "\n".join(case_lines)
 
+    cas = payload.get("casualty") or {}
+    if cas.get("n"):
+        score_text = (
+            f"- 화면에 보이는 점수(인명피해): {cas.get('score', 0)}점 / 100점 ({cas.get('level', '-')})\n"
+            f"- 근거: 조건이 같은 과거 화재 {cas['n']:,}건 중 {cas.get('pos', 0):,}건에서 인명피해 (전체 건물 화재 평균의 {float(cas.get('lift') or 0):.1f}배)"
+        )
+    else:
+        score_text = (
+            f"- 화면에 보이는 점수(재산피해): {ev.get('dynamicScore', 0)}점 / 100점 ({ev.get('dynamicGrade', '-')})\n"
+            f"- 점수 구성: PCY(k=2) {ev.get('pcyBonus', 0)}/60점 + 물리·공간 {ev.get('spatialBase', 0)}/40점"
+        )
+
     user_prompt = f"""다음 건물의 실시간 화재 위험도 분석 결과를 바탕으로, 건물 관리자·거주자·점검자가 지금 바로 실행할 수 있는 맞춤형 화재 예방 브리핑과 체크리스트를 작성해 주세요.
 
 [건물 정보]
@@ -107,8 +119,7 @@ def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
 - 입점 화기 취급 업소(POI): {b.get('fire_poi_count', 0)}곳 ({poi_types or '없음'}{f' / 예: {poi_names}' if poi_names else ''})
 
 [위험도 분석 결과]
-- 종합 위험도: {ev.get('dynamicScore', 0)}점 / 100점 ({ev.get('dynamicGrade', '-')})
-- 점수 구성: PCY(k=2) {ev.get('pcyBonus', 0)}/60점 + 물리·공간 {ev.get('spatialBase', 0)}/40점
+{score_text}
 - 물리·공간 취약 요인: {factors_text}
 - 현재 환경 조건: {env_ctx.get('time', '-')}, {env_ctx.get('season', '-')}, 습도 {env_ctx.get('humidity', '-')}%, 풍속 {env_ctx.get('wind', '-')} m/s
 - 발동된 PCY(k=2) 복합 위험 규칙:

@@ -27,6 +27,8 @@ python scripts/share_home_map.py
 ### 알고리즘 및 시간 분할 검증 재현 (선택)
 ```powershell
 python scripts/validate_scores.py             # 시간 분할 검증 재실행 (약 25초 -> docs/validation.md)
+python scripts/answer_questions.py            # 비슷한 화재 투표, 자료 키우기, LSH 밴드 바꾸기 (약 2분 -> data/questions_report.json)
+python scripts/bench_pairs.py                 # A-Priori와 PCY의 시간 비교
 python scripts/mine_pcy_bonferroni_rules.py   # PCY (k=2) + 본페로니 125개 규칙 재생성
 python fire_pipeline.py --csv data/소방청_화재현황_2020_2025.csv.gz --no-llm
 ```
