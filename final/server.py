@@ -359,7 +359,10 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"items": []})
                 return
             try:
-                items = vworld_service.search_vworld_places(q, size=8)
+                if building_tiles.has_key():
+                    items = vworld_service.search_vworld_places(q, size=8)
+                else:
+                    items = building_tiles.search_saved(q)
                 self._send_json({"items": items})
             except Exception as exc:
                 self._send_json({"error": str(exc), "items": []}, status=502)
@@ -377,6 +380,8 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
             try:
                 full = qs.get("full") == ["1"]
                 self._send_json(building_tiles.get_tile(ix, iy, full=full, have=qs.get("have", [""])[0]))
+            except building_tiles.MissingKeyError as exc:
+                self._send_json({"error": str(exc), "no_key": True}, status=503)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=502)
             return
@@ -445,8 +450,7 @@ def main(default_path: str = "") -> None:
     args = parser.parse_args()
 
     _, env_file = vworld_service.read_external_env()
-    key, _ = vworld_service.load_vworld_config()
-    vworld_state = "활성화됨" if key else "미설정 (VWORLD_API_KEY 필요)"
+    vworld_state = "활성화됨" if building_tiles.has_key() else "미설정 (저장해 둔 조치원읍만 볼 수 있음)"
     solar_key, _ = load_upstage_config()
     solar_state = "활성화됨" if solar_key else "미설정 (UPSTAGE_API_KEY 필요)"
 
