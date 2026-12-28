@@ -37,14 +37,23 @@
   const ruleLiftFor = (r, mode) =>
     mode === "casualty" ? Number(r.lift_cas ?? r.ratio_cas ?? 0) : Number(r.lift_prop ?? r.ratio_prop ?? 0);
 
+  // 지금(한국 시각)의 시간대와 계절. 날씨를 받기 전이나 받지 못했을 때 쓴다
+  function clockItems() {
+    const kst = new Date(Date.now() + 9 * 3600 * 1000);
+    const hour = kst.getUTCHours();
+    return {
+      timeItem: hour < 6 ? "시간대:심야(00-06)" : hour < 18 ? "시간대:주간(06-18)" : "시간대:야간(18-24)",
+      seasonItem: ["계절:겨울", "계절:봄", "계절:여름", "계절:가을"][Math.floor(((kst.getUTCMonth() + 1) % 12) / 3)],
+    };
+  }
+
   const state = {
     pcyData: null,
     casualtyTree: null,
     riskMode: "casualty",
     weatherMode: "live",
     temperature: null,
-    timeItem: "시간대:주간(06-18)",
-    seasonItem: "계절:봄",
+    ...clockItems(),
     humidity: 50,
     wind: 2.5,
     liveWeather: null,
@@ -2099,7 +2108,7 @@
     const sLabel = getSeasonShortLabel(state.seasonItem);
     el.btnToggleEnv.classList.toggle("sim", state.weatherMode !== "live");
     if (state.weatherMode === "live") {
-      el.weatherText.innerHTML = `<i class="lead">지금 </i>${sLabel} ${tLabel}<i> · 습도 ${state.humidity}%</i>`;
+      el.weatherText.innerHTML = `<i class="lead">지금 </i>${sLabel} ${tLabel}${state.temperature === null ? "" : `<i> · 습도 ${state.humidity}%</i>`}`;
       el.btnResetLive.classList.add("hidden");
     } else {
       el.weatherText.innerHTML = `${sLabel} ${tLabel}<i class="lead">라면</i><i> · 습도 ${state.humidity}%</i>`;
@@ -2186,8 +2195,11 @@
       state.weatherMode = "live";
       if (state.liveWeather) {
         applyLiveWeatherData(state.liveWeather);
-        restyleAll();
+      } else {
+        Object.assign(state, clockItems());
+        updateEnvUiSync();
       }
+      restyleAll();
       fetchLiveWeatherForCenter(true);
     });
 
