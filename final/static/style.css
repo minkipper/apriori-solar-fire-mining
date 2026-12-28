@@ -1282,6 +1282,10 @@ button, input, summary { font-family: inherit; }
 button:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
 summary { cursor: pointer; }
 
+.view-tabs { display: grid; grid-template-columns: 1fr 1.4fr; gap: 3px; margin-bottom: 10px; padding: 3px; border-radius: 14px; background: #ecebe6; }
+.view-tabs button { min-height: 38px; border: 0; border-radius: 11px; background: none; color: var(--sub); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.view-tabs button[aria-pressed="true"] { background: var(--main); color: #fff; }
+.view-tabs button[data-view="sim"][aria-pressed="true"] { background: #b3261e; }
 .search-row { gap: 0; height: 48px; padding: 4px; border: 1px solid var(--line); border-radius: 24px; background: #fff; box-shadow: 0 2px 10px rgba(31, 35, 40, 0.1); }
 .search-row:focus-within { border-color: var(--main); }
 .search-row input, .search-row input:focus { padding: 0 8px 0 16px; border: 0; outline: 0; background: none; font-size: 15px; }
@@ -1418,13 +1422,15 @@ summary { cursor: pointer; }
   .chip, .mode-seg, .floating-controls .icon-pill { height: 44px; border-radius: 22px; }
   .chip { box-shadow: 0 2px 10px rgba(31, 35, 40, 0.1); }
   .mode-seg button { padding: 0 11px; border-radius: 19px; }
-  .floating-controls { top: 68px; right: 10px; bottom: auto; z-index: 990; flex-wrap: nowrap; gap: 6px; }
+  .view-tabs { margin-bottom: 8px; box-shadow: 0 2px 10px rgba(31, 35, 40, 0.1); }
+  .view-tabs button { min-height: 44px; }
+  .floating-controls { top: 126px; right: 10px; bottom: auto; z-index: 990; flex-wrap: nowrap; gap: 6px; }
   .floating-controls .icon-pill { padding: 0 12px; }
   .env-panel { max-height: 62vh; overflow-y: auto; box-shadow: 0 8px 28px rgba(31, 35, 40, 0.18); }
   .env-panel button { min-height: 44px; }
   .map-legend { bottom: 26px; left: 10px; }
   .map-legend summary { min-height: 44px; }
-  .zoom-hint { top: 124px; bottom: auto; }
+  .zoom-hint { top: 182px; bottom: auto; }
 
   .info-card { top: auto; right: 0; bottom: 0; left: 0; width: auto; max-height: min(62dvh, var(--peek, 440px)); padding: 0 20px calc(20px + env(safe-area-inset-bottom)); border: 0; border-radius: 20px 20px 0 0; background: #fff; box-shadow: 0 -4px 24px rgba(31, 35, 40, 0.16); }
   .info-card.full { max-height: 88dvh; }
@@ -1442,12 +1448,18 @@ summary { cursor: pointer; }
 }
 
 /* 주변 화재 시뮬레이션 */
-.sim-btn { width: 100%; min-height: 44px; margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--main); font: inherit; font-weight: 700; cursor: pointer; }
-.sim-btn:hover { background: var(--soft); }
 .sim-card { padding-bottom: 20px; }
-.sim-from { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; color: var(--sub); font-size: 14px; }
-.sim-from span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sim-from i { flex: none; width: 12px; height: 12px; border-radius: 4px; background: #b3261e; }
+.sim-pick h2 { margin: 0; font-size: 20px; }
+.sim-pick p { margin: 8px 0 0; color: var(--sub); font-size: 14px; line-height: 1.6; word-break: keep-all; }
+.sim-pick .sim-pick-msg { color: #b3261e; }
+.sim-card.picking > :not(.sim-pick), .sim-card:not(.picking) > .sim-pick { display: none; }
+.sim-who { display: grid; gap: 6px; margin: 0; }
+.sim-who > div { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+.sim-who dt { flex: none; width: 62px; padding: 4px 0; border-radius: 999px; background: var(--main); color: #fff; font-size: 12px; font-weight: 700; text-align: center; }
+.sim-who .fire dt { background: #b3261e; }
+.sim-who dd { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
+.sim-who button { flex: none; min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 16px; background: #fff; color: var(--main); font: inherit; font-size: 13px; cursor: pointer; }
+.sim-tip { margin: 6px 0 0; color: var(--sub); font-size: 13px; }
 .sim-head { margin: 0; color: var(--ink); font-size: 20px; font-weight: 800; line-height: 1.35; word-break: keep-all; }
 .sim-head.warn { color: #b3261e; }
 .sim-body { margin: 8px 0 0; line-height: 1.6; word-break: keep-all; }
@@ -1463,9 +1475,10 @@ summary { cursor: pointer; }
 .sim-key i { width: 18px; height: 10px; border-radius: 3px; }
 .sim-key i:first-of-type { margin-left: 5px; }
 .sim-key i:last-of-type { margin-right: 5px; }
-.simulating .map-legend, .simulating .mode-seg { display: none; }
+.simulating .map-legend, .simulating .floating-controls, .simulating #btn-toggle-env, .simulating .env-panel { display: none; }
 @media (max-width: 780px) {
-  .sim-card { max-height: 52dvh; padding-top: 18px; }
+  .sim-card { max-height: 52dvh; padding-top: 16px; }
+  .sim-who button { min-height: 44px; border-radius: 22px; }
 }
 
 .sim-now { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0 0; }
