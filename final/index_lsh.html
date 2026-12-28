@@ -160,15 +160,20 @@
     </div>
     <p class="sim-from"><i></i><span id="sim-from"></span></p>
     <div class="sim-now">
-      <p><span>불이 난 뒤</span><strong id="sim-min">0</strong>분</p>
+      <p><span>불이 난 뒤</span><b id="sim-clock"></b></p>
       <p><span>이어질 수 있는 건물</span><strong id="sim-count">0</strong>동</p>
     </div>
+    <div id="sim-range" class="sim-range" role="group" aria-label="얼마 동안 볼지">
+      <button type="button" data-min="60" aria-pressed="true">1시간</button>
+      <button type="button" data-min="720" aria-pressed="false">12시간</button>
+    </div>
+    <p class="sim-wait">둘레 건물을 불러오는 중이에요…</p>
     <div class="sim-player">
       <button id="btn-sim-play" type="button" aria-label="재생하기"><i></i></button>
       <div class="sim-line">
         <div id="sim-chart" class="sim-chart"></div>
         <input id="sim-time" type="range" min="0" max="60" step="any" value="0" aria-label="불이 난 뒤 지난 시간">
-        <p class="sim-scale" aria-hidden="true"><span>0분</span><span>20분</span><span>40분</span><span>60분</span></p>
+        <p id="sim-scale" class="sim-scale" aria-hidden="true"></p>
       </div>
     </div>
     <div id="sim-final" class="sim-final" aria-live="polite"></div>
