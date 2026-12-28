@@ -431,8 +431,8 @@
     return { rate: node.rate, lift: node.lift, n: node.n, pos: node.pos, path };
   }
 
-  function predictCasualty(props0) {
-    const props = answered(props0);
+  function predictCasualty(props0, raw = false) {
+    const props = raw ? props0 : answered(props0);
     const model = state.casualtyTree;
     if (!model || !model.tree) return null;
     const staticItems = getStaticBasket(props);
@@ -663,6 +663,7 @@
     if (!state.selectedFeature || !el.icAiResult || !el.btnGenAiChecklist) return;
     const p = state.selectedFeature.properties;
     const ev = evaluateBuilding(p, true);
+    const cas = cardMode(p) === "casualty" ? predictCasualty(p, true) : null;
     const cacheKey = getAiCacheKey(p);
     const lshKey = getLshCacheKey(p);
     const token = ++state.aiRequestToken;
@@ -711,6 +712,8 @@
         pcyBonus: ev.pcyBonus,
         maxLift: ev.maxLift,
       },
+      // 카드가 인명피해 점수를 보여 줄 때는 Solar도 같은 점수로 설명하게 한다
+      casualty: cas ? { score: casualtyScore(cas), level: casualtyLevel(cas).label, n: cas.n, pos: cas.pos, lift: cas.lift } : null,
       environment: {
         time: state.timeItem,
         season: state.seasonItem,
