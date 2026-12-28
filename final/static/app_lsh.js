@@ -1139,10 +1139,17 @@
   // ---------- 주변 화재 시뮬레이션 ----------
   // 외벽 사이 거리가 법의 '연소 우려' 거리 안이면 이어진 것으로 보고, 불 난 건물에서 가장 빨리 닿는 시간을 차례로 구한다.
   // 시간은 하마다(浜田) 식의 바람 없는 경우다. 아무도 불을 끄지 않는다고 본 어림값이고, 번질 확률은 아니다.
-  const SIM_MINUTES = 60;
-  const SIM_MIN_MS = 170; // 화면에서 1분이 지나가는 시간
+  const SIM_RANGES = { 60: 170, 720: 33 }; // 볼 수 있는 시간(분)과, 그때 화면에서 1분이 지나가는 시간(ms)
+  const SIM_AREA_M = 1600; // 12시간을 볼 때 불러오는 둘레. 식으로는 12시간에 한쪽으로 500m쯤 번진다
   const SIM_COLORS = ["#b3261e", "#e0705a", "#f0a064", "#f6ca85", "#fae5c0", "#f3ecd6"];
-  const simColor = (minute) => SIM_COLORS[minute ? Math.min(5, 1 + Math.floor(minute / 12)) : 0];
+  const isLong = () => state.sim?.range > 60;
+  const simColor = (at) => SIM_COLORS[at ? Math.min(5, 1 + Math.floor((at / state.sim.range) * 5)) : 0];
+  const clockText = (minute) => {
+    const h = Math.floor(minute / 60), m = Math.round(minute % 60);
+    return [h ? `${h}시간` : "", m || !h ? `${m}분` : ""].filter(Boolean).join(" ");
+  };
+  // 한 시간이 넘는 어림값은 10분 단위로 말한다
+  const aboutText = (minute) => `약 ${clockText(minute < 60 ? Math.round(minute) : Math.round(minute / 10) * 10)}`;
   const simGroup = L.layerGroup().addTo(map);
 
   // 두 건물 모두 2층 이상이면 2층 기준(10m), 아니면 1층 기준(6m)
@@ -1164,15 +1171,30 @@
   }
 
   // 미터로 바꾸는 기준 위도는 지도가 움직여도 변하지 않게 내 건물로 정한다
+  let nodeCache = new WeakMap();
   function simNodes(lat0) {
     return [...state.layerById.values()].map(({ feature }) => {
-      const ring = ringMeters(feature, lat0);
-      const xs = ring.map((q) => q[0]), ys = ring.map((q) => q[1]);
-      return { feature, p: answered(feature.properties), ring, side: Math.sqrt(ringArea(ring)), box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
+      if (!nodeCache.has(feature)) {
+        const ring = ringMeters(feature, lat0);
+        const xs = ring.map((q) => q[0]), ys = ring.map((q) => q[1]);
+        nodeCache.set(feature, { feature, p: answered(feature.properties), ring, side: Math.sqrt(ringArea(ring)), box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
+      }
+      return nodeCache.get(feature);
     });
   }
 
-  function spreadFrom(originId, nodes) {
+  function spreadFrom(originId, nodes, limit) {
+    // 가까운 건물만 견주도록 50m 칸에 나눠 담는다
+    const cells = new Map();
+    const cellsOf = ([x0, y0, x1, y1], extra) => {
+      const keys = [];
+      for (let x = Math.floor((x0 - extra) / 50); x <= Math.floor((x1 + extra) / 50); x += 1) {
+        for (let y = Math.floor((y0 - extra) / 50); y <= Math.floor((y1 + extra) / 50); y += 1) keys.push(`${x},${y}`);
+      }
+      return keys;
+    };
+    nodes.forEach((n) => cellsOf(n.box, 0).forEach((k) => (cells.get(k) || cells.set(k, []).get(k)).push(n)));
+
     const origin = nodes.find((n) => n.feature.properties.id === originId);
     const seen = new Map(); // 닿는 순서대로 들어간다
     const waiting = new Map([[origin, { at: 0 }]]);
@@ -1180,14 +1202,14 @@
       const [from, now] = [...waiting].reduce((a, b) => (b[1].at < a[1].at ? b : a));
       waiting.delete(from);
       seen.set(from, now);
-      for (const to of nodes) {
+      for (const to of new Set(cellsOf(from.box, 10).flatMap((k) => cells.get(k) || []))) {
         if (seen.has(to)) continue;
         const a = from.box, b = to.box, reach = reachOf(from.p, to.p);
         if (a[0] - b[2] > reach || b[0] - a[2] > reach || a[1] - b[3] > reach || b[1] - a[3] > reach) continue;
         const gap = ringGap(from.ring, to.ring);
         if (gap.d > reach) continue;
         const at = now.at + hopMinutes(from, to, gap.d);
-        if (at <= SIM_MINUTES && at < (waiting.get(to)?.at ?? Infinity)) waiting.set(to, { at, from, gap, reach });
+        if (at <= limit && at < (waiting.get(to)?.at ?? Infinity)) waiting.set(to, { at, from, gap, reach });
       }
     }
     return seen;
@@ -1205,38 +1227,73 @@
     return best?.feature;
   }
 
-  function startSim(origin) {
+  // 12시간을 볼 때는 화면 밖 건물까지 필요하므로 불 난 곳 둘레의 칸을 모두 받는다
+  const simArea = ({ properties: p }) => L.latLng(p.centroid_lat, p.centroid_lon).toBounds(SIM_AREA_M);
+  async function loadAround(origin) {
+    const missing = tilesIn(simArea(origin)).filter((t) => !state.tiles.has(t.key));
+    if (!missing.length) return true;
+    const card = document.getElementById("sim-card");
+    card.classList.add("loading");
+    const got = await Promise.allSettled(missing.map(async (tile) => drawTile(tile, await fetchTile(tile, ""))));
+    card.classList.remove("loading");
+    return got.every((g) => g.status === "fulfilled");
+  }
+
+  async function startSim(origin, range = state.sim?.range || 60, t = 0) {
     const mine = state.sim?.mine || state.selectedFeature;
     if (!mine || !state.layerById.has(mine.properties.id)) return;
-    const nodes = simNodes(mine.properties.centroid_lat);
-    const from = origin || nearestTo(mine, nodes);
-    if (!from || from.properties.id === mine.properties.id) return;
     const first = !state.sim;
-    state.sim = { mine, origin: from, t: calm.matches ? SIM_MINUTES : 0, playing: !calm.matches };
+    if (first) nodeCache = new WeakMap(); // 그 사이에 답을 바꿨을 수 있다
+    const lat0 = mine.properties.centroid_lat;
+    const from = origin || nearestTo(mine, simNodes(lat0));
+    if (!from || from.properties.id === mine.properties.id) return;
+    const wasLong = isLong();
+    const sim = { mine, origin: from, range, t: calm.matches ? range : t, playing: !calm.matches, follow: true };
+    state.sim = sim;
     if (first) {
       nearGroup.clearLayers();
       document.body.classList.add("simulating");
       el.infoCard.classList.add("hidden");
       document.getElementById("sim-card").classList.remove("hidden");
       state.layerById.forEach((shape) => shape.setStyle(styleBuilding(shape.feature, false)));
-      // 옆 건물과의 틈이 보일 만큼 확대한다
-      map.setView(L.geoJSON(mine).getBounds().getCenter(), map.getMaxZoom(), { animate: false });
     }
-    const seen = spreadFrom(from.properties.id, nodes);
+    document.querySelectorAll("#sim-range button").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.min) === range)));
+    if (isLong()) {
+      map.setMinZoom(15);
+      sim.partial = !(await loadAround(from));
+      if (state.sim !== sim) return; // 기다리는 사이에 다른 곳을 눌렀다
+    }
+    const seen = spreadFrom(from.properties.id, simNodes(lat0), range);
     const me = [...seen.keys()].find((n) => n.feature.properties.id === mine.properties.id);
     renderSimResult(seen, me);
-    if (mobile.matches) {
-      // 모바일에서는 카드 위로 남은 자리 가운데에 내 건물과 불 난 곳을 함께 둔다. 카드는 결과까지 펼친 높이로 잰다
-      document.getElementById("sim-card").classList.add("done");
-      const top = document.querySelector(".floating-controls").getBoundingClientRect().bottom;
-      const bottom = document.getElementById("sim-card").getBoundingClientRect().top;
-      const both = L.geoJSON([mine, from]).getBounds();
-      const [a, b] = [both.getNorthWest(), both.getSouthEast()].map((p) => map.latLngToContainerPoint(p));
-      if (first || (b.x - a.x < map.getSize().x && b.y - a.y < bottom - top)) {
-        map.panBy([(a.x + b.x - map.getSize().x) / 2, (a.y + b.y - top - bottom) / 2], { animate: !first && !calm.matches });
-      }
-    }
+    if (first || (wasLong && !isLong())) frameSim(false);
+    else if (mobile.matches && !isLong()) frameSim(true);
+    if (!isLong()) map.setMinZoom(MIN_ZOOM);
     playSim(seen, me);
+  }
+
+  // 카드에 가리지 않고 지도가 보이는 자리의 위와 아래(px). 카드는 결과까지 펼친 높이로 잰다
+  function simFrame() {
+    if (!mobile.matches) return [0, map.getSize().y];
+    const card = document.getElementById("sim-card");
+    const done = card.classList.contains("done");
+    card.classList.add("done");
+    const frame = [document.querySelector(".floating-controls").getBoundingClientRect().bottom, card.getBoundingClientRect().top];
+    card.classList.toggle("done", done);
+    return frame;
+  }
+
+  // 옆 건물과의 틈이 보일 만큼 확대한다. 모바일에서는 보이는 자리 가운데에 내 건물과 불 난 곳을 함께 둔다
+  function frameSim(keepZoom) {
+    const { mine, origin } = state.sim;
+    if (!keepZoom) map.setView(L.geoJSON(mine).getBounds().getCenter(), map.getMaxZoom(), { animate: false });
+    if (!mobile.matches) return;
+    const [top, bottom] = simFrame();
+    const both = L.geoJSON([mine, origin]).getBounds();
+    const [a, b] = [both.getNorthWest(), both.getSouthEast()].map((p) => map.latLngToContainerPoint(p));
+    if (!keepZoom || (b.x - a.x < map.getSize().x && b.y - a.y < bottom - top)) {
+      map.panBy([(a.x + b.x - map.getSize().x) / 2, (a.y + b.y - top - bottom) / 2], { animate: keepZoom && !calm.matches });
+    }
   }
 
   function endSim() {
@@ -1244,7 +1301,9 @@
     cancelAnimationFrame(fireFrame);
     fireCanvas.width = 0;
     simGroup.clearLayers();
+    if (isLong()) map.setView(L.geoJSON(state.sim.mine).getBounds().getCenter(), 18, { animate: false });
     state.sim = null;
+    map.setMinZoom(MIN_ZOOM);
     document.body.classList.remove("simulating");
     document.getElementById("sim-card").classList.add("hidden");
     state.layerById.forEach((shape) => shape.setStyle(styleBuilding(shape.feature, false)));
@@ -1259,7 +1318,19 @@
   // 불이 번지는 모습은 지도 위에 캔버스 하나를 덮어 매 순간 새로 그린다.
   // 모든 모습은 '불이 난 뒤 몇 분'(state.sim.t) 하나로 정해져서, 막대를 앞뒤로 옮겨도 그 시각의 모습이 나온다.
   map.createPane("fire").style.cssText = "z-index:450;pointer-events:none";
-  const fireCanvas = L.DomUtil.create("canvas", "leaflet-zoom-hide", map.getPane("fire"));
+  const fireCanvas = L.DomUtil.create("canvas", "leaflet-zoom-animated", map.getPane("fire"));
+  // 지도를 넓히는 동안에는 그려 둔 그림을 지도와 같은 비율로 줄인다
+  let zooming = false;
+  map.on("zoomanim", (e) => {
+    if (!state.sim) return;
+    zooming = true;
+    const corner = map.containerPointToLatLng([0, 0]);
+    L.DomUtil.setTransform(fireCanvas, map._latLngToNewLayerPoint(corner, e.zoom, e.center), map.getZoomScale(e.zoom));
+  });
+  map.on("zoomend", () => {
+    zooming = false;
+    document.body.classList.toggle("sim-far", map.getZoom() < 18); // 넓게 볼 때는 이름표가 건물을 가리지 않게 줄인다
+  });
   let fireFrame = 0;
 
   const mixColor = (a, b, t) => {
@@ -1281,18 +1352,29 @@
     });
   }
 
-  function glow(ctx, x, y, r, alpha) {
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, `rgba(255,120,30,${alpha})`);
+  // 불빛은 한 번만 그려 두고 크기와 진하기만 바꿔 찍는다
+  const glowDot = document.createElement("canvas");
+  glowDot.width = glowDot.height = 128;
+  {
+    const ctx = glowDot.getContext("2d");
+    const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, "rgb(255,120,30)");
     g.addColorStop(1, "rgba(255,120,30,0)");
     ctx.fillStyle = g;
-    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    ctx.fillRect(0, 0, 128, 128);
+  }
+
+  function glow(ctx, x, y, r, alpha) {
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(glowDot, x - r, y - r, r * 2, r * 2);
+    ctx.globalAlpha = 1;
   }
 
   function playSim(seen, me) {
     cancelAnimationFrame(fireFrame);
     simGroup.clearLayers();
-    const { mine, origin } = state.sim;
+    const { mine, origin, range } = state.sim;
+    const pace = SIM_RANGES[60] / SIM_RANGES[range]; // 빨리 지나갈수록 불꽃이 남는 분을 늘려, 눈에 보이는 길이를 같게 한다
     // 두 이름표는 서로 먼 쪽에 적어, 건물이 붙어 있어도 겹치지 않게 한다
     const fireAbove = origin.properties.centroid_lat >= mine.properties.centroid_lat;
     const tag = (feature, text, cls, above) => {
@@ -1353,36 +1435,73 @@
     const route = (it) => [byNode.get(it.from).c, it.g[0], it.g[1], it.c];
 
     const card = document.getElementById("sim-card");
-    const minuteText = document.getElementById("sim-min");
+    const clock = document.getElementById("sim-clock");
     const countText = document.getElementById("sim-count");
     const slider = document.getElementById("sim-time");
     const past = document.getElementById("sim-past");
     const playBtn = document.getElementById("btn-sim-play");
     card.classList.remove("done");
     const sim = state.sim;
-    const doneAt = mineItem ? mineItem.at + 2 : SIM_MINUTES;
+    const doneAt = mineItem ? mineItem.at + 2 * pace : range;
     let before = performance.now();
+
+    // 12시간을 볼 때: 불이 화면 밖으로 나가려 하면, 앞으로 번질 자리까지 들어오게 지도를 넓힌다
+    const extents = [];
+    items.reduce((e, { n: { box: b } }) => {
+      const next = [Math.min(e[0], b[0]), Math.min(e[1], b[1]), Math.max(e[2], b[2]), Math.max(e[3], b[3])];
+      extents.push(next);
+      return next;
+    }, (mineItem?.n.box) || items[0].n.box);
+    const countBy = (minute) => {
+      let lo = 0, hi = items.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (items[mid].at <= minute) lo = mid + 1; else hi = mid; }
+      return lo;
+    };
+    const boundsOf = ([x0, y0, x1, y1]) => L.latLngBounds([y0 / 110968, x0 / kx], [y1 / 110968, x1 / kx]);
+    let followed = 0;
+    const followFire = (t) => {
+      const count = countBy(t + range * 0.02);
+      if (!isLong() || !sim.follow || zooming || count === followed || map.getZoom() <= map.getMinZoom()) return;
+      followed = count;
+      const [top, bottom] = simFrame(), width = map.getSize().x;
+      const view = boundsOf(extents[count - 1]);
+      const a = map.latLngToContainerPoint(view.getNorthWest()), b = map.latLngToContainerPoint(view.getSouthEast());
+      if (a.x >= 0 && a.y >= top && b.x <= width && b.y <= bottom) return;
+      map.fitBounds(boundsOf(extents[countBy(t + range * 0.25) - 1]), {
+        paddingTopLeft: [12, top + 12], paddingBottomRight: [12, map.getSize().y - bottom + 12],
+        maxZoom: map.getZoom(), animate: !calm.matches,
+      });
+    };
 
     const frame = (time) => {
       if (state.sim !== sim) return;
       const now = calm.matches ? 0 : time;
-      if (sim.playing) sim.t = Math.min(SIM_MINUTES, sim.t + Math.min(100, Math.max(0, time - before)) / SIM_MIN_MS);
+      if (sim.playing) sim.t = Math.min(range, sim.t + Math.min(100, Math.max(0, time - before)) / SIM_RANGES[range]);
       before = time;
       const t = sim.t;
-      if (t >= SIM_MINUTES) sim.playing = false;
+      if (t >= range) sim.playing = false;
       if (playBtn.dataset.playing !== String(sim.playing)) {
         playBtn.dataset.playing = String(sim.playing);
         playBtn.setAttribute("aria-label", sim.playing ? "멈추기" : "재생하기");
       }
-      const minute = Math.floor(t);
-      if (minuteText.textContent !== String(minute)) {
-        minuteText.textContent = minute;
-        slider.setAttribute("aria-valuetext", `불이 난 뒤 ${minute}분`);
+      const text = clockText(isLong() && t >= 60 ? Math.floor(t / 10) * 10 : Math.floor(t));
+      if (clock.dataset.text !== text) {
+        clock.dataset.text = text;
+        clock.innerHTML = text.replace(/\d+/g, "<strong>$&</strong>");
+        slider.setAttribute("aria-valuetext", `불이 난 뒤 ${text}`);
       }
-      const reached = String(items.filter((it) => it.from && it.at <= t).length);
-      if (countText.textContent !== reached) countText.textContent = reached;
-      if (sim.playing) slider.value = t;
+      const burning = countBy(t); // 앞에서부터 이만큼이 불이 닿은 건물이다
+      const count = (burning - 1).toLocaleString();
+      if (countText.textContent !== count) countText.textContent = count;
+      if (sim.playing) {
+        slider.step = "any"; // 재생하는 동안에는 손잡이가 부드럽게 간다
+        slider.value = t;
+      }
       past.setAttribute("width", t);
+      if (t >= doneAt) card.classList.add("done");
+      followFire(t);
+      fireFrame = requestAnimationFrame(frame);
+      if (zooming) return;
       project();
       const size = map.getSize(), dpr = window.devicePixelRatio || 1;
       if (fireCanvas.width !== size.x * dpr || fireCanvas.height !== size.y * dpr) {
@@ -1400,10 +1519,28 @@
       const first = items[0];
       glow(ctx, first.c[0], first.c[1], first.r * 1.5, 0.3 + 0.08 * Math.sin(now / 130));
 
-      // 불이 닿은 건물: 불이 들어온 쪽에서부터 색이 퍼진다
-      items.forEach((it) => {
-        const age = t - it.at;
-        if (age < 0) return;
+      // 불이 닿은 지 한참 된 건물은 색깔별로 모아 한 번에 칠한다
+      const lit = items.slice(0, burning);
+      const old = countBy(t - 9 * pace);
+      const byColor = new Map();
+      lit.slice(0, old).forEach((it) => {
+        const color = simColor(it.at);
+        if (!byColor.has(color)) byColor.set(color, new Path2D());
+        const path = byColor.get(color);
+        it.pts.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
+        path.closePath();
+      });
+      ctx.lineWidth = map.getZoom() < 18 ? 0.5 : 1;
+      ctx.strokeStyle = "#7c3a2e";
+      byColor.forEach((path, color) => {
+        ctx.fillStyle = color;
+        ctx.fill(path);
+        ctx.stroke(path);
+      });
+
+      // 막 닿은 건물: 불이 들어온 쪽에서부터 색이 퍼진다
+      lit.slice(old).forEach((it) => {
+        const age = (t - it.at) / pace;
         const grow = clamp(age / 2.5, 0, 1);
         ctx.fillStyle = mixColor("#ffd06b", simColor(it.at), clamp(age / 5, 0, 1));
         trace(ctx, it.pts);
@@ -1417,23 +1554,22 @@
           ctx.restore();
           trace(ctx, it.pts);
         } else ctx.fill();
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = "#7c3a2e";
         ctx.stroke();
-        if (age < 9) glow(ctx, it.c[0], it.c[1], it.r * 0.9, 0.45 * (1 - age / 9));
+        glow(ctx, it.c[0], it.c[1], it.r * 0.9, 0.45 * (1 - age / 9));
       });
 
       // 옆 건물로 건너가는 불길
-      items.forEach((it) => {
+      const small = clamp(first.r / 50, 0.35, 1); // 지도를 넓혀 볼 때는 불길과 표시도 작게 그린다
+      items.slice(burning, countBy(t + 4 * pace)).forEach((it) => {
         if (!it.from) return;
-        const flight = Math.min(4, (it.at - byNode.get(it.from).at) / 2);
+        const flight = Math.min(4 * pace, (it.at - byNode.get(it.from).at) / 2);
         const run = 1 - (it.at - t) / flight;
         if (run <= 0 || run >= 1) return;
         const line = route(it);
         for (let k = 0; k < 7; k += 1) {
           const [x, y] = pointOn(line, run - k * 0.05);
           ctx.beginPath();
-          ctx.arc(x, y, (it.path ? 6 : 4) * (1 - k / 8), 0, Math.PI * 2);
+          ctx.arc(x, y, (it.path ? 6 : 4) * small * (1 - k / 8), 0, Math.PI * 2);
           ctx.fillStyle = `rgba(255,${110 + k * 18},30,${0.95 - k * 0.12})`;
           ctx.fill();
         }
@@ -1441,18 +1577,18 @@
 
       // 내 건물까지 이어진 길
       if (mineItem && t > mineItem.at) {
-        const show = clamp((t - mineItem.at) / 3, 0, 1);
+        const show = clamp((t - mineItem.at) / 3 / pace, 0, 1);
         ctx.globalAlpha = show;
         ctx.lineCap = "round";
-        items.filter((it) => it.path && it.g).forEach((it) => {
+        lit.filter((it) => it.path && it.g).forEach((it) => {
           ctx.beginPath();
           route(it).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
           ctx.strokeStyle = "#fff";
-          ctx.lineWidth = 6;
+          ctx.lineWidth = 3 + 3 * small;
           ctx.setLineDash([]);
           ctx.stroke();
           ctx.strokeStyle = "#b3261e";
-          ctx.lineWidth = 3;
+          ctx.lineWidth = 1.5 + 1.5 * small;
           ctx.setLineDash([7, 7]);
           ctx.lineDashOffset = -now / 45;
           ctx.stroke();
@@ -1462,10 +1598,10 @@
       }
 
       // 불 난 곳과 길 위의 건물에는 불꽃을 남기고, 나머지는 막 닿았을 때만 보인다
-      items.forEach((it) => {
-        const age = t - it.at;
-        if (age < 0 || it.n === me) return;
-        const size0 = clamp(it.r * (it.from ? 0.42 : 0.75), 10, 48);
+      lit.forEach((it, i) => {
+        if (it.n === me || (i < old && it.from && !it.path)) return;
+        const age = (t - it.at) / pace;
+        const size0 = clamp(it.r * (it.from ? 0.42 : 0.75), it.from ? 5 : 16, 48);
         const fade = !it.from || it.path ? 1 : 1 - age / 6;
         if (fade <= 0) return;
         const h = size0 * Math.min(1, it.from ? age / 1.5 : 1) * (0.5 + 0.5 * fade);
@@ -1488,14 +1624,14 @@
       // 내 건물 테두리. 불이 닿으면 퍼지는 고리로 알린다
       trace(ctx, minePx);
       ctx.lineJoin = "round";
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 2 + 2 * small;
       ctx.strokeStyle = "#24344d";
       ctx.stroke();
       const hit = mineItem ? t - mineItem.at : -1;
-      if (hit >= 0 && hit < 20) {
+      if (hit >= 0 && hit < 20 * pace) {
         const k = (now % 1200) / 1200;
         ctx.beginPath();
-        ctx.arc(mineItem.c[0], mineItem.c[1], mineItem.r * (0.5 + k * 0.9), 0, Math.PI * 2);
+        ctx.arc(mineItem.c[0], mineItem.c[1], Math.max(24, mineItem.r) * (0.5 + k * 0.9), 0, Math.PI * 2);
         ctx.lineWidth = 4 * (1 - k) + 1;
         ctx.strokeStyle = `rgba(179,38,30,${1 - k})`;
         ctx.stroke();
@@ -1503,7 +1639,7 @@
 
       // 크게 번지기 쉬운 건물 표시
       items.forEach((it) => {
-        if (!it.risky || t < it.at) return;
+        if (!it.risky || t < it.at || it.r < 25) return;
         const x = Math.max(...it.pts.map((q) => q[0])) - 2, y = Math.min(...it.pts.map((q) => q[1])) + 2;
         ctx.beginPath();
         ctx.arc(x, y, 8, 0, Math.PI * 2);
@@ -1524,38 +1660,38 @@
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.lineWidth = 3;
-      items.forEach((it) => {
-        const show = clamp((t - it.at - 4) / 2, 0, 1);
-        if (!it.from || !show || it.r < 32) return;
+      if (map.getZoom() >= map.getMaxZoom()) lit.forEach((it) => {
+        const show = clamp(((t - it.at) / pace - 4) / 2, 0, 1);
+        const label = it.at < 60 ? `${Math.round(it.at)}분` : `${(it.at / 60).toFixed(1)}시간`;
+        if (!it.from || !show || it.r < (it.at < 60 ? 32 : 46)) return;
         const y = it.c[1] + (it.path && it.n !== me ? it.r * 0.21 + 5 : 0);
         ctx.globalAlpha = show;
         ctx.strokeStyle = "rgba(255,255,255,.85)";
-        ctx.strokeText(`${Math.round(it.at)}분`, it.c[0], y);
+        ctx.strokeText(label, it.c[0], y);
         ctx.fillStyle = "#3b1510";
-        ctx.fillText(`${Math.round(it.at)}분`, it.c[0], y);
+        ctx.fillText(label, it.c[0], y);
         ctx.globalAlpha = 1;
       });
-
-      if (t >= doneAt) card.classList.add("done");
-      fireFrame = requestAnimationFrame(frame);
     };
     fireFrame = requestAnimationFrame(frame);
   }
 
   function renderSimResult(seen, me) {
-    const { origin } = state.sim;
+    const { origin, range } = state.sim;
     const times = [...seen.values()].map((v) => v.at).slice(1); // 닿는 순서대로
     const within = (minute) => times.filter((at) => at <= minute).length;
     const path = me ? simPath(seen, me) : [];
     const mineAt = me && seen.get(me).at;
     let head, body;
     if (path.length) {
-      head = `약 ${Math.round(mineAt)}분 뒤 내 건물에 닿을 수 있어요`;
+      head = `${aboutText(mineAt)} 뒤 내 건물에 닿을 수 있어요`;
       body = path.length === 1
         ? `두 건물 사이가 <strong>${path[0].gap.d.toFixed(1)}m</strong>예요. 기준 거리 ${path[0].reach}m보다 가까워요.`
-        : `건물 ${path.length - 1}동을 거쳐요. 사이 간격은 ${path.map((v) => `<strong>${v.gap.d.toFixed(1)}m</strong>`).join(", ")}이고, 모두 기준 거리보다 가까워요.`;
+        : path.length > 6
+          ? `건물 <strong>${path.length - 1}동</strong>을 거쳐요. 사이 간격이 모두 기준 거리보다 가까워요.`
+          : `건물 ${path.length - 1}동을 거쳐요. 사이 간격은 ${path.map((v) => `<strong>${v.gap.d.toFixed(1)}m</strong>`).join(", ")}이고, 모두 기준 거리보다 가까워요.`;
     } else {
-      head = `${SIM_MINUTES}분 안에는 내 건물까지 이어지지 않아요`;
+      head = `${range / 60}시간 안에는 내 건물까지 이어지지 않아요`;
       body = "중간에 건물 사이가 넓은 곳이 있거나, 거쳐야 할 건물이 많아요.";
     }
     const risky = (p) => /^(위험|경고)/.test(evaluateBuilding(p).dynamicGrade);
@@ -1564,27 +1700,40 @@
     // 소방청 2020~25 건물 화재 가운데 조치원119안전센터 출동 147건의 신고부터 도착까지 중앙값
     const engine = /조치원/.test(origin.properties.address || "") ? 4.2 : 0;
     const items = [];
-    if (times.length) items.push(`가장 먼저 닿는 옆 건물은 약 <strong>${Math.round(times[0])}분</strong> 뒤예요.`);
+    if (times.length) items.push(`가장 먼저 닿는 옆 건물은 <strong>${aboutText(times[0])}</strong> 뒤예요.`);
+    else items.push("기준 거리 안에 다른 건물이 없어서 불이 이어지지 않아요.");
+    const lastAt = times.at(-1);
+    if (lastAt < range * 0.85) items.push(`<strong>${aboutText(lastAt)}</strong> 뒤부터는 더 이어지지 않아요. 둘레의 건물이 기준 거리보다 멀리 떨어져 있어요.`);
+    if (isLong()) {
+      // 소방청 2020~25 건물 화재 148,335건의 신고부터 완전 진화까지 (design/꺼지기까지_걸린시간_확인.py)
+      items.push("실제 건물 화재 148,335건은 절반이 <strong>17분</strong>, 97%가 <strong>3시간</strong> 안에 완전히 꺼졌어요. 12시간은 아무도 끄지 않는다면 어디까지 번지는지 보는 거예요.");
+      if (state.sim.partial) items.push("둘레 건물을 다 불러오지 못해서 실제보다 좁게 나올 수 있어요.");
+    }
     if (engine) items.push(`조치원119안전센터는 실제 건물 화재 147건 가운데 절반에서 신고 뒤 <strong>${engine}분</strong> 안에 도착했어요. 신고가 빠를수록 옆 건물로 번지기 전에 끌 수 있어요.`);
     if (risky(origin.properties)) items.push(`불 난 건물이 크게 번지기 쉬운 건물이에요. (${kind(origin.properties)})`);
     if (between.length) items.push(`거치는 건물 가운데 ${between.length}동이 크게 번지기 쉬워요. (${kind(between[0])})`);
     items.push("대피가 먼저예요. 밖으로 나온 뒤 119에 신고하세요.");
 
     document.getElementById("sim-from").textContent = `${origin.properties.name || "이 건물"}에서 불이 난다면`;
-    document.getElementById("sim-min").textContent = "";
+    document.getElementById("sim-clock").dataset.text = "";
     document.getElementById("sim-count").textContent = "";
+    document.getElementById("sim-time").max = range;
     document.getElementById("sim-time").value = state.sim.t;
+    const thirds = [0, 1, 2, 3].map((i) => (range / 3) * i);
+    const scale = document.getElementById("sim-scale");
+    scale.innerHTML = range > 60 ? [0, 2, 4, 6, 8, 10, 12].map((h) => `<span>${h}${h === 12 ? "시간" : ""}</span>`).join("") : thirds.map((m) => `<span>${m}분</span>`).join("");
+    document.getElementById("sim-card").classList.toggle("long", range > 60);
 
-    // 시간에 따라 늘어나는 건물 수. 가로는 분, 세로는 60분까지 닿는 건물 수
+    // 시간에 따라 늘어나는 건물 수. 가로는 분, 세로는 끝까지 닿는 건물 수
     let shape = "M0 100";
     times.forEach((at, i) => { shape += `H${at.toFixed(1)}V${(100 - (100 * (i + 1)) / times.length).toFixed(1)}`; });
-    shape += `H${SIM_MINUTES}V100Z`;
-    const mark = (at, cls, text) => `<span class="sim-mark ${cls}${at > SIM_MINUTES * 0.55 ? " left" : ""}" style="left:${((at / SIM_MINUTES) * 100).toFixed(1)}%"><b>${text}</b></span>`;
+    shape += `H${range}V100Z`;
+    const mark = (at, cls, text) => `<span class="sim-mark ${cls}${at > range * 0.55 ? " left" : ""}" style="left:${((at / range) * 100).toFixed(1)}%"><b>${text}</b></span>`;
     document.getElementById("sim-chart").innerHTML =
-      `<svg viewBox="0 0 ${SIM_MINUTES} 100" preserveAspectRatio="none" role="img" aria-label="불이 이어질 수 있는 건물 수. 20분 뒤 ${within(20)}동, 40분 뒤 ${within(40)}동, 60분 뒤 ${times.length}동">` +
+      `<svg viewBox="0 0 ${range} 100" preserveAspectRatio="none" role="img" aria-label="불이 이어질 수 있는 건물 수. ${thirds.slice(1).map((m) => `${clockText(m)} 뒤 ${within(m)}동`).join(", ")}">` +
       `<clipPath id="sim-clip"><rect id="sim-past" width="0" height="100"/></clipPath><path class="soon" d="${shape}"/><path class="past" clip-path="url(#sim-clip)" d="${shape}"/></svg>` +
-      (engine ? mark(engine, "engine", "소방차 도착") : "") +
-      (path.length ? mark(mineAt, "mine", `내 건물 ${Math.round(mineAt)}분`) : "");
+      (isLong() ? mark(180, "engine", "실제 화재는 97%가 꺼진 때") : engine ? mark(engine, "engine", "소방차 도착") : "") +
+      (path.length ? mark(mineAt, "mine", `내 건물 ${aboutText(mineAt).slice(2)}`) : "");
 
     document.getElementById("sim-final").innerHTML =
       `<p class="sim-head ${path.length ? "warn" : ""}">${head}</p><p class="sim-body">${body}</p>` +
@@ -1714,10 +1863,9 @@
     }
   }
 
-  // 지금 화면에 걸친 칸을 가운데에서 가까운 순서로
-  function visibleTiles() {
-    const b = map.getBounds();
-    const c = map.getCenter();
+  // 그 넓이에 걸친 칸을 가운데에서 가까운 순서로
+  function tilesIn(b) {
+    const c = b.getCenter();
     const tiles = [];
     for (let x = Math.floor(b.getWest() / TILE_LON); x <= Math.floor(b.getEast() / TILE_LON); x++) {
       for (let y = Math.floor(b.getSouth() / TILE_LAT); y <= Math.floor(b.getNorth() / TILE_LAT); y++) {
@@ -1727,6 +1875,9 @@
     }
     return tiles.sort((a, b2) => a.far - b2.far);
   }
+
+  // 지금 화면에 걸친 칸. 12시간 시뮬레이션에서는 지도를 넓게 보므로 화면 대신 불 난 곳 둘레만 받는다
+  const visibleTiles = () => tilesIn(isLong() ? simArea(state.sim.origin) : map.getBounds());
 
   async function fetchTile(tile, query, signal) {
     const resp = await fetch(`/api/buildings/tile?x=${tile.x}&y=${tile.y}${query}`, { signal });
@@ -2061,9 +2212,28 @@
     document.getElementById("btn-sim").addEventListener("click", () => startSim());
     document.getElementById("btn-sim-play").addEventListener("click", () => {
       const { sim } = state;
-      if (!sim.playing && sim.t >= SIM_MINUTES) sim.t = 0;
+      if (!sim.playing && sim.t >= sim.range) {
+        sim.t = 0;
+        if (isLong() && sim.follow) frameSim(false);
+      }
       sim.playing = !sim.playing;
     });
+    document.querySelectorAll("#sim-range button").forEach((b) => b.addEventListener("click", () => {
+      const range = Number(b.dataset.min), { sim } = state;
+      if (range !== sim.range) startSim(sim.origin, range, Math.min(range, sim.t));
+    }));
+    // 사용자가 지도를 직접 움직이면 따라가며 넓히는 것을 멈춘다
+    const letGo = () => { if (state.sim) state.sim.follow = false; };
+    map.on("dragstart", letGo);
+    ["wheel", "dblclick"].forEach((type) => map.getContainer().addEventListener(type, letGo, { passive: true }));
+    map.getContainer().addEventListener("touchstart", (e) => { if (e.touches.length > 1) letGo(); }, { passive: true });
+    document.querySelector(".leaflet-control-zoom").addEventListener("click", letGo);
+    // 손으로 옮길 때는 12시간이면 1시간씩, 1시간이면 1분씩 움직인다
+    ["pointerdown", "keydown"].forEach((type) => document.getElementById("sim-time").addEventListener(type, (e) => {
+      if (type === "keydown" && e.key === "Tab") return;
+      state.sim.playing = false;
+      e.target.step = isLong() ? 60 : 1;
+    }));
     document.getElementById("sim-time").addEventListener("input", (e) => {
       state.sim.playing = false;
       state.sim.t = Number(e.target.value);
