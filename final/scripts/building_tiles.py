@@ -317,8 +317,6 @@ def save_home_area() -> None:
     for tile in todo:
         while _active_requests:
             time.sleep(1)
-        if _tile_file(tile).is_file():
-            continue
         try:
             _full_tile(tile)
         except Exception as exc:
