@@ -381,7 +381,9 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 return
 
             try:
-                result = vworld_service.get_viewport_dataset(min_lon, min_lat, max_lon, max_lat)
+                result = vworld_service.get_viewport_dataset(
+                    min_lon, min_lat, max_lon, max_lat, quick=qs.get("quick") == ["1"]
+                )
                 self._send_json(result)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=502)

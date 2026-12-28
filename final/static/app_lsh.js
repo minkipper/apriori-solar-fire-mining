@@ -509,11 +509,11 @@
   }
 
   function getLshCacheKey(p) {
-    return `${p.id}#${p.usage || ""}#${p.name || ""}#${p.address || ""}#${state.timeItem}#${state.seasonItem}#${getHumidityBasketItem()}#${cardMode(p)}`;
+    return `${p.id}#${p.roof_type || ""}#${p.usage || ""}#${p.name || ""}#${p.address || ""}#${state.timeItem}#${state.seasonItem}#${getHumidityBasketItem()}#${cardMode(p)}`;
   }
 
   function getAiCacheKey(p) {
-    return `${p.id}#${state.timeItem}#${state.seasonItem}#${state.humidity}#${cardMode(p)}`;
+    return `${p.id}#${p.roof_type || ""}#${p.fire_poi_count || 0}#${state.timeItem}#${state.seasonItem}#${state.humidity}#${cardMode(p)}`;
   }
 
   function renderCaseCard(c, isRegionalCard = false) {
@@ -1202,7 +1202,7 @@
     }
   }
 
-  function applyViewportData(data, fromCache = false) {
+  function applyViewportData(data) {
     const keepId = state.selectedId;
     state.currentMeta = data.meta || {};
     if (data.too_many) {
@@ -1259,26 +1259,35 @@
       b.getNorth().toFixed(4),
     ].join(",");
 
+    // 먼저 보던 화면의 늦은 응답이 지금 화면을 덮어쓰지 않게 끊는다
+    if (abortCtrl) abortCtrl.abort();
     if (state.viewportCache.has(bbox)) {
-      applyViewportData(state.viewportCache.get(bbox), true);
+      applyViewportData(state.viewportCache.get(bbox));
       return;
     }
 
-    if (abortCtrl) abortCtrl.abort();
     abortCtrl = new AbortController();
     setHint("건물을 불러오는 중이에요…");
-
-    try {
-      const resp = await fetch(`/api/vworld/buildings?bbox=${encodeURIComponent(bbox)}`, {
-        signal: abortCtrl.signal,
-      });
+    const { signal } = abortCtrl;
+    const load = async (quick) => {
+      const resp = await fetch(`/api/vworld/buildings?bbox=${encodeURIComponent(bbox)}${quick}`, { signal });
       const data = await resp.json();
       if (!resp.ok || data.error) {
         setHint(`건물을 불러오지 못했어요. 지도를 조금 움직이면 다시 시도해요. (${data.error || resp.status})`);
-        return;
+        return null;
       }
-      setCache(bbox, data);
-      applyViewportData(data, false);
+      applyViewportData(data);
+      return data;
+    };
+
+    try {
+      // 건물부터 먼저 그리고, 늦게 오는 지붕(건축물대장)과 주변 가게 정보는 오는 대로 반영한다
+      let data = await load("&quick=1");
+      if (data?.meta?.pending) {
+        setHint("지붕과 주변 가게 정보를 더하는 중이에요. 색이 조금 바뀔 수 있어요.");
+        data = await load("");
+      }
+      if (data) setCache(bbox, data);
     } catch (err) {
       if (err.name === "AbortError") return;
       setHint(`건물을 불러오지 못했어요. 서버가 켜져 있는지 확인해 주세요. (${err.message})`);

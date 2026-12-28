@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import threading
+import time
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
@@ -35,6 +36,12 @@ _MEM_LOCK = threading.Lock()
 _DONG_MEM_CACHE: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 _DONG_FETCH_LOCKS: dict[tuple[str, str], threading.Lock] = {}
 MAX_MEM_DONGS = 128
+ROWS_PER_PAGE = 100  # 한 번에 받을 수 있는 최대 건수
+MAX_PAGES = 25  # 법정동 하나에 최대 2,500건
+RETRY_AFTER_SEC = 60.0  # 실패한 법정동은 잠시 다시 묻지 않는다(지도를 옮길 때마다 기다리지 않도록)
+_PAGE_POOL = ThreadPoolExecutor(max_workers=8)
+_DONG_POOL = ThreadPoolExecutor(max_workers=6)
+_DONG_FAILED_AT: dict[tuple[str, str], float] = {}
 
 
 def _get_cache_dir() -> Path:
@@ -171,40 +178,54 @@ def _build_dong_lookup(records: list[dict[str, Any]]) -> dict[str, Any]:
     return {"count": len(records), "by_lot": by_lot, "by_road": by_road}
 
 
+def _fetch_dong_page(sigungu_cd: str, bjdong_cd: str, api_key: str, page: int) -> tuple[list[dict[str, Any]], int]:
+    """표제부 한 쪽(최대 100건)과 전체 건수를 반환한다."""
+    params = urllib.parse.urlencode({
+        "serviceKey": api_key,
+        "sigunguCd": sigungu_cd,
+        "bjdongCd": bjdong_cd,
+        "numOfRows": str(ROWS_PER_PAGE),
+        "pageNo": str(page),
+        "_type": "json",
+    })
+    req = urllib.request.Request(f"{BLDG_HUB_URL}?{params}", headers=HTTP_HEADERS)
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    header = payload.get("response", {}).get("header", {})
+    if header.get("resultCode") != "00":
+        raise RuntimeError(f"건축HUB 오류: {header.get('resultMsg') or header.get('resultCode')}")
+    body = payload.get("response", {}).get("body", {})
+    items_obj = body.get("items") or {}
+    raw_items = items_obj.get("item") or [] if isinstance(items_obj, dict) else []
+    if isinstance(raw_items, dict):
+        raw_items = [raw_items]
+    return [_simplify_item(it) for it in raw_items], int(body.get("totalCount") or 0)
+
+
 def _fetch_dong_from_api(sigungu_cd: str, bjdong_cd: str, api_key: str) -> list[dict[str, Any]]:
-    all_items: list[dict[str, Any]] = []
-    max_pages = 25  # BldRgstHubService는 페이지당 최대 100건 반환 -> 최대 2,500건 수집
-    for page in range(1, max_pages + 1):
-        params = urllib.parse.urlencode({
-            "serviceKey": api_key,
-            "sigunguCd": sigungu_cd,
-            "bjdongCd": bjdong_cd,
-            "numOfRows": "100",
-            "pageNo": str(page),
-            "_type": "json",
-        })
-        url = f"{BLDG_HUB_URL}?{params}"
-        req = urllib.request.Request(url, headers=HTTP_HEADERS)
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-        header = payload.get("response", {}).get("header", {})
-        if header.get("resultCode") != "00":
-            break
-        body = payload.get("response", {}).get("body", {})
-        total_count = int(body.get("totalCount") or 0)
-        items_obj = body.get("items") or {}
-        if isinstance(items_obj, str) or not items_obj:
-            break
-        raw_items = items_obj.get("item") or []
-        if isinstance(raw_items, dict):
-            raw_items = [raw_items]
-        if not raw_items:
-            break
-        for it in raw_items:
-            all_items.append(_simplify_item(it))
-        if len(all_items) >= total_count:
-            break
-    return all_items
+    """법정동 하나를 모두 받는다. 첫 쪽에서 전체 건수를 알아낸 뒤 나머지 쪽은 동시에 요청한다.
+
+    한 쪽이라도 실패하면 예외를 던져, 일부만 받은 결과가 디스크에 저장되지 않게 한다.
+    """
+    records, total_count = _fetch_dong_page(sigungu_cd, bjdong_cd, api_key, 1)
+    last_page = min(MAX_PAGES, -(-total_count // ROWS_PER_PAGE))
+    jobs = [_PAGE_POOL.submit(_fetch_dong_page, sigungu_cd, bjdong_cd, api_key, p) for p in range(2, last_page + 1)]
+    for job in jobs:
+        records.extend(job.result()[0])
+    return records
+
+
+def _recently_failed(key: tuple[str, str]) -> bool:
+    failed_at = _DONG_FAILED_AT.get(key)
+    return failed_at is not None and time.monotonic() - failed_at < RETRY_AFTER_SEC
+
+
+def _is_ready(key: tuple[str, str]) -> bool:
+    """API를 부르지 않고 바로 쓸 수 있는지(메모리나 디스크에 있거나, 방금 실패해 건너뛸 법정동)."""
+    with _MEM_LOCK:
+        if key in _DONG_MEM_CACHE:
+            return True
+    return _recently_failed(key) or (_get_cache_dir() / f"{key[0]}_{key[1]}.json.gz").is_file()
 
 
 def get_dong_index(sigungu_cd: str, bjdong_cd: str, api_key: str) -> dict[str, Any] | None:
@@ -232,7 +253,7 @@ def get_dong_index(sigungu_cd: str, bjdong_cd: str, api_key: str) -> dict[str, A
                 records = None
 
         if records is None:
-            if not api_key:
+            if not api_key or _recently_failed(key):
                 return None
             try:
                 records = _fetch_dong_from_api(sigungu_cd, bjdong_cd, api_key)
@@ -243,6 +264,7 @@ def get_dong_index(sigungu_cd: str, bjdong_cd: str, api_key: str) -> dict[str, A
                     except OSError:
                         pass
             except Exception:
+                _DONG_FAILED_AT[key] = time.monotonic()
                 return None
 
         lookup = _build_dong_lookup(records)
@@ -253,11 +275,18 @@ def get_dong_index(sigungu_cd: str, bjdong_cd: str, api_key: str) -> dict[str, A
         return lookup
 
 
-def prefetch_dongs_for_spbd(spbd_raw: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
-    """SPBD 피처 목록의 `bd_mgt_sn`에서 법정동 코드들을 추출해 병렬로 일괄 로드한다."""
+def prefetch_dongs_for_spbd(
+    spbd_raw: list[dict[str, Any]],
+    wait: bool = True,
+) -> tuple[dict[tuple[str, str], dict[str, Any]], bool]:
+    """SPBD 피처 목록의 `bd_mgt_sn`에서 법정동 코드들을 추출해 병렬로 일괄 로드한다.
+
+    wait가 False면 이미 받아 둔 법정동만 돌려주고 나머지는 뒤에서 계속 받는다.
+    두 번째 값은 아직 받는 중인 법정동이 있는지이다.
+    """
     api_key = load_bldg_hub_key()
     if not api_key:
-        return {}
+        return {}, False
 
     dong_keys: set[tuple[str, str]] = set()
     for feat in spbd_raw:
@@ -267,19 +296,12 @@ def prefetch_dongs_for_spbd(spbd_raw: list[dict[str, Any]]) -> dict[tuple[str, s
             dong_keys.add((sgg, sn[5:10]))
 
     if not dong_keys:
-        return {}
+        return {}, False
 
-    result: dict[tuple[str, str], dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=min(6, len(dong_keys))) as pool:
-        futs = {dk: pool.submit(get_dong_index, dk[0], dk[1], api_key) for dk in dong_keys}
-        for dk, fut in futs.items():
-            try:
-                idx = fut.result()
-                if idx is not None:
-                    result[dk] = idx
-            except Exception:
-                continue
-    return result
+    ready = {dk for dk in dong_keys if wait or _is_ready(dk)}
+    jobs = {dk: _DONG_POOL.submit(get_dong_index, dk[0], dk[1], api_key) for dk in dong_keys}
+    result = {dk: idx for dk in ready if (idx := jobs[dk].result()) is not None}
+    return result, len(ready) < len(dong_keys)
 
 
 def match_building_hub_record(

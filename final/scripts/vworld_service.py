@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +131,14 @@ _VIEWPORT_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _STATION_CACHE: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
 _WEATHER_CACHE: OrderedDict[tuple[float, float], tuple[float, dict[str, Any]]] = OrderedDict()
 MAX_CACHE_ENTRIES = 64
+
+# 건물 도형은 화면 단위가 아니라 고정된 칸(가로·세로 약 0.9km) 단위로 받아 둔다.
+# 지도를 옮기면 새로 보이는 칸만 요청하면 되고, 같은 칸을 동시에 두 번 요청하지도 않는다.
+TILE_LON = 0.01
+TILE_LAT = 0.008
+MAX_JOBS = 96
+_JOB_POOL = ThreadPoolExecutor(max_workers=8)
+_JOBS: OrderedDict[tuple[Any, ...], Future] = OrderedDict()
 WEATHER_CACHE_TTL_SEC = 600.0
 
 # 화기 취급 · 가연물 업종 브이월드 POI 정의: (검색키워드, 분류라벨, 위험가중치, 허용카테고리토큰, 음식점PCY여부)
@@ -158,7 +166,7 @@ def fetch_fire_prone_pois(
     def _query_spec(spec: tuple[str, str, int, tuple[str, ...], bool]) -> list[dict[str, Any]]:
         kw, type_label, weight, allowed_cats, is_dining = spec
         found: list[dict[str, Any]] = []
-        for page in range(1, 4):
+        for page in range(1, 9):
             params = {
                 "service": "search",
                 "request": "search",
@@ -499,6 +507,64 @@ def _fetch_data_layer_bbox_checked(
         if page >= total_pages or len(batch) < 1000:
             break
     return features, False
+
+
+def _shared_job(job_key: tuple[Any, ...], fn: Any, *args: Any) -> Future:
+    """같은 요청이 진행 중이거나 이미 끝났으면 그 결과를 함께 쓴다. 실패한 요청은 다시 보낸다."""
+    with _CACHE_LOCK:
+        job = _JOBS.get(job_key)
+        if job is None or (job.done() and job.exception() is not None):
+            job = _JOB_POOL.submit(fn, *args)
+            _JOBS[job_key] = job
+            if len(_JOBS) > MAX_JOBS:
+                _JOBS.popitem(last=False)
+        _JOBS.move_to_end(job_key)
+        return job
+
+
+def _tile_range(bbox: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
+    """영역을 덮는 칸 번호 범위 (x0, y0, x1, y1). 양 끝을 포함한다."""
+    return (
+        math.floor(bbox[0] / TILE_LON),
+        math.floor(bbox[1] / TILE_LAT),
+        math.floor(bbox[2] / TILE_LON),
+        math.floor(bbox[3] / TILE_LAT),
+    )
+
+
+def _tile_jobs(layer: str, tiles: tuple[int, int, int, int], key: str, domain: str) -> list[Future]:
+    x0, y0, x1, y1 = tiles
+    jobs = []
+    for ix in range(x0, x1 + 1):
+        for iy in range(y0, y1 + 1):
+            box = f"{ix * TILE_LON:.5f},{iy * TILE_LAT:.5f},{(ix + 1) * TILE_LON:.5f},{(iy + 1) * TILE_LAT:.5f}"
+            jobs.append(_shared_job((layer, ix, iy), _fetch_data_layer_bbox_checked, layer, box, key, domain, 8))
+    return jobs
+
+
+def _collect_tiles(jobs: list[Future]) -> tuple[list[dict[str, Any]], bool]:
+    """칸별 결과를 모은다. 칸 경계에 걸친 건물은 양쪽에 다 들어 있으므로 하나만 남긴다."""
+    dedup: dict[str, dict[str, Any]] = {}
+    for job in jobs:
+        features, truncated = job.result()
+        if truncated:
+            return [], True
+        for feat in features:
+            fid = str(feat.get("id") or "") or json.dumps(feat.get("geometry"), sort_keys=True)
+            dedup[fid] = feat
+    return list(dedup.values()), False
+
+
+def _poi_job(tiles: tuple[int, int, int, int], key: str) -> Future:
+    """화면을 덮는 칸 범위의 화기 취급 업소. 더 넓은 범위를 이미 받아 두었으면 그것을 쓴다."""
+    x0, y0, x1, y1 = tiles
+    with _CACHE_LOCK:
+        for (kind, *rng), job in _JOBS.items():
+            if kind == "poi" and rng[0] <= x0 and rng[1] <= y0 and rng[2] >= x1 and rng[3] >= y1:
+                if not (job.done() and job.exception() is not None):
+                    return job
+    box = (x0 * TILE_LON, y0 * TILE_LAT, (x1 + 1) * TILE_LON, (y1 + 1) * TILE_LAT)
+    return _shared_job(("poi", *tiles), fetch_fire_prone_pois, *box, key)
 
 
 def _fetch_data_layer_bbox(
@@ -1443,7 +1509,7 @@ def fuse_and_score_vworld_features(
         else:
             short_usage = usage.split("/")[0]
             road_hint = f"{rd_nm} {buld_no}".strip()
-            name = f"{subdistrict} {road_hint} ({short_usage})" if road_hint else f"{subdistrict} {short_usage} #{idx + 1:04d}"
+            name = f"{subdistrict} {road_hint} ({short_usage})" if road_hint else f"{subdistrict} {short_usage}"
             has_real_name = False
 
         nearest_st = min(fire_stations, key=lambda st: to_meters(clat, clon, st["lat"], st["lon"]))
@@ -1520,7 +1586,8 @@ def fuse_and_score_vworld_features(
             "type": "Feature",
             "geometry": rec["geom"],
             "properties": {
-                "id": idx + 1,
+                # 화면을 옮겨도 같은 건물은 같은 id여야 열어 둔 카드와 답이 다른 건물로 넘어가지 않는다
+                "id": f"{clat:.6f},{clon:.6f}",
                 "bd_mgt_sn": bd_sn,
                 "name": name,
                 "has_real_name": has_real_name,
@@ -1580,8 +1647,13 @@ def get_viewport_dataset(
     min_lat: float,
     max_lon: float,
     max_lat: float,
+    quick: bool = False,
 ) -> dict[str, Any]:
-    """전국 임의의 화면 영역(bbox)에 대해 브이월드 건물 + 인근 119안전센터 + 화기업소 POI + PCY 장바구니를 실시간 반환한다."""
+    """전국 임의의 화면 영역(bbox)에 대해 브이월드 건물 + 인근 119안전센터 + 화기업소 POI + PCY 장바구니를 실시간 반환한다.
+
+    quick이면 건물 도형이 오는 대로 먼저 돌려준다. 아직 안 온 화기 업소나 건축물대장(지붕)이 있으면
+    meta.pending이 True이고, 같은 영역을 quick 없이 다시 요청하면 모두 반영한 결과를 받는다.
+    """
     key, domain = load_vworld_config()
     if not key:
         raise RuntimeError(".env에 VWORLD_API_KEY가 설정되어 있지 않습니다.")
@@ -1618,21 +1690,18 @@ def get_viewport_dataset(
             "meta": {"too_many": True, "total_buildings": 0, "elapsed_sec": 0.0, "station_count": 0},
         }
 
-    pad_bbox_str = f"{pad_bbox[0]},{pad_bbox[1]},{pad_bbox[2]},{pad_bbox[3]}"
+    # 한 칸이 8,000건을 넘거나 화면 전체가 8,000건을 넘으면 일부만 보여 주지 않고 확대를 안내한다
+    tiles = _tile_range(pad_bbox)
+    spbd_jobs = _tile_jobs("LT_C_SPBD", tiles, key, domain)
+    bldg_jobs = _tile_jobs("LT_C_BLDGINFO", tiles, key, domain)
+    station_job = _JOB_POOL.submit(fetch_nearby_fire_stations, q_bbox[0], q_bbox[1], q_bbox[2], q_bbox[3], key)
+    poi_job = _poi_job(tiles, key)
+    spbd_raw, spbd_trunc = _collect_tiles(spbd_jobs)
+    bldg_raw, bldg_trunc = _collect_tiles(bldg_jobs)
+    stations = station_job.result()
+    t_shapes = time.perf_counter()
 
-    # 도로명건물 및 건축물대장 모두 최대 8페이지(8,000건)까지 조회하고, 한도 초과 시 부분 표시 대신 전체 미표시 처리
-    max_layer_pages = 8
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        f_spbd = pool.submit(_fetch_data_layer_bbox_checked, "LT_C_SPBD", pad_bbox_str, key, domain, max_layer_pages)
-        f_bldg = pool.submit(_fetch_data_layer_bbox_checked, "LT_C_BLDGINFO", pad_bbox_str, key, domain, max_layer_pages)
-        f_stations = pool.submit(fetch_nearby_fire_stations, q_bbox[0], q_bbox[1], q_bbox[2], q_bbox[3], key)
-        f_pois = pool.submit(fetch_fire_prone_pois, pad_bbox[0], pad_bbox[1], pad_bbox[2], pad_bbox[3], key)
-        spbd_raw, spbd_trunc = f_spbd.result()
-        bldg_raw, bldg_trunc = f_bldg.result()
-        stations = f_stations.result()
-        fire_pois = f_pois.result()
-
-    if spbd_trunc or bldg_trunc:
+    if spbd_trunc or bldg_trunc or len(spbd_raw) > 8000 or len(bldg_raw) > 8000:
         elapsed = round(time.perf_counter() - t0, 2)
         overflow_payload: dict[str, Any] = {
             "too_many": True,
@@ -1653,7 +1722,11 @@ def get_viewport_dataset(
 
     from scripts import bldg_hub_service
 
-    hub_dongs = bldg_hub_service.prefetch_dongs_for_spbd(spbd_raw)
+    pending = quick and not poi_job.done()
+    fire_pois = [] if pending else poi_job.result()
+    hub_dongs, hub_pending = bldg_hub_service.prefetch_dongs_for_spbd(spbd_raw, wait=not quick)
+    pending = pending or hub_pending
+    t_extra = time.perf_counter()
     features, stats = fuse_and_score_vworld_features(
         spbd_raw=spbd_raw,
         bldg_raw=bldg_raw,
@@ -1664,6 +1737,12 @@ def get_viewport_dataset(
         hub_dongs=hub_dongs,
     )
     elapsed = round(time.perf_counter() - t0, 2)
+    # 느릴 때 어디서 걸리는지 서버 창에서 바로 볼 수 있게 남긴다
+    print(
+        f"[건물 {stats['total_buildings']:,}채] 도형 {t_shapes - t0:.1f}초, 가게·대장 {t_extra - t_shapes:.1f}초, "
+        f"점수 계산 {time.perf_counter() - t_extra:.1f}초" + (" (가게·대장은 이어서 받는 중)" if pending else ""),
+        flush=True,
+    )
 
     payload = {
         "buildings": {
@@ -1682,8 +1761,11 @@ def get_viewport_dataset(
             **stats,
             "elapsed_sec": elapsed,
             "station_count": len(stations),
+            "pending": pending,
         },
     }
+    if pending:
+        return payload
 
     with _CACHE_LOCK:
         _VIEWPORT_CACHE[cache_key] = payload
