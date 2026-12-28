@@ -110,7 +110,7 @@ USABILITY_PREFIX_MAP: dict[str, str] = {
     "05": "업무/공공시설",
     "06": "업무/공공시설",
     "07": "전통시장/상점가",
-    "08": "교육연구시설",
+    "08": "업무/공공시설",  # 운수시설(역, 터미널). 아래 이름으로 판별할 때와 같은 분류
     "09": "업무/공공시설",
     "10": "교육연구시설",
     "11": "업무/공공시설",
@@ -936,10 +936,7 @@ def _map_usage(usability: str, name: str, subdistrict: str, area_m2: float, rng:
     code = (usability or "").strip()
     prefix = code[:2] if len(code) >= 2 else ""
     if prefix in USABILITY_PREFIX_MAP:
-        mapped = USABILITY_PREFIX_MAP[prefix]
-        if mapped == "제1·2종 근린생활시설" and subdistrict in {"원리", "상리", "명리"} and area_m2 < 400 and rng.random() < 0.22:
-            return "전통시장/상점가", True
-        return mapped, True
+        return USABILITY_PREFIX_MAP[prefix], True
 
     # 지하철역·터미널·관공서·업무빌딩 명칭 우선 판별 (공동주택 오분류 방지)
     base_token = clean_nm.split("(")[0].strip()
