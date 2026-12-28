@@ -85,7 +85,7 @@
     </div>
 
     <section class="hero">
-      <div id="ic-tile" class="tile"><strong id="ic-score">0</strong><span>/ 100</span></div>
+      <div id="ic-tile" class="tile" role="img"><strong id="ic-score">0</strong><span>/ 100</span></div>
       <div>
         <p id="ic-target" class="hero-target"></p>
         <p id="ic-grade" class="hero-grade">-</p>
@@ -111,6 +111,7 @@
     <section class="block">
       <h3>옆 건물</h3>
       <div id="ic-near"></div>
+      <button id="btn-sim" class="sim-btn" type="button">주변에서 불이 나면?</button>
     </section>
 
     <details id="ic-more" class="ic-more">
@@ -147,6 +148,31 @@
         </div>
       </div>
     </details>
+  </aside>
+  <!-- 주변 화재 시뮬레이션: 건물 카드 자리에 대신 열린다 -->
+  <aside id="sim-card" class="info-card sim-card hidden" aria-label="주변 화재 시뮬레이션">
+    <div class="info-head">
+      <div class="info-title-wrap">
+        <h2>주변에서 불이 나면</h2>
+        <p class="ic-addr">지도에서 다른 건물을 누르면 그곳에서 불이 나요.</p>
+      </div>
+      <button id="btn-close-sim" class="close-btn" type="button" aria-label="건물 카드로 돌아가기">✕</button>
+    </div>
+    <p class="sim-from"><i></i><span id="sim-from"></span></p>
+    <div class="sim-now">
+      <p><span>불이 난 뒤</span><strong id="sim-min">0</strong>분</p>
+      <p><span>이어질 수 있는 건물</span><strong id="sim-count">0</strong>동</p>
+    </div>
+    <div class="sim-player">
+      <button id="btn-sim-play" type="button" aria-label="재생하기"><i></i></button>
+      <div class="sim-line">
+        <div id="sim-chart" class="sim-chart"></div>
+        <input id="sim-time" type="range" min="0" max="60" step="any" value="0" aria-label="불이 난 뒤 지난 시간">
+        <p class="sim-scale" aria-hidden="true"><span>0분</span><span>20분</span><span>40분</span><span>60분</span></p>
+      </div>
+    </div>
+    <div id="sim-final" class="sim-final" aria-live="polite"></div>
+    <p class="muted-note sim-note">시간은 일본에서 쓰여 온 하마다 식으로 계산한 어림값이에요. 바람이 없고 아무도 불을 끄지 않는다고 봤어요. 바람이 불면 더 빨리 번질 수 있어요. 이어지는 거리는 소방시설법 시행규칙 제17조의 ‘연소 우려가 있는 구조’ 기준(1층 6m, 2층 이상 10m)이에요.</p>
   </aside>
   <div class="panel-empty">
     <ol>

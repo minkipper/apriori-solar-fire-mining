@@ -1440,3 +1440,73 @@ summary { cursor: pointer; }
   .ask-s button, .ask-q button { min-height: 44px; }
   .ai-gen-btn { min-height: 44px; }
 }
+
+/* 주변 화재 시뮬레이션 */
+.sim-btn { width: 100%; min-height: 44px; margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--main); font: inherit; font-weight: 700; cursor: pointer; }
+.sim-btn:hover { background: var(--soft); }
+.sim-card { padding-bottom: 20px; }
+.sim-from { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; color: var(--sub); font-size: 14px; }
+.sim-from span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sim-from i { flex: none; width: 12px; height: 12px; border-radius: 4px; background: #b3261e; }
+.sim-head { margin: 0; color: var(--ink); font-size: 20px; font-weight: 800; line-height: 1.35; word-break: keep-all; }
+.sim-head.warn { color: #b3261e; }
+.sim-body { margin: 8px 0 0; line-height: 1.6; word-break: keep-all; }
+.sim-list { margin: 14px 0 0; padding-left: 18px; line-height: 1.65; word-break: keep-all; }
+.sim-note { margin: 12px 0 0; }
+.sim-tag { width: auto !important; height: auto !important; padding: 4px 9px; border-radius: 999px; color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap; margin: 0 !important; translate: -50% calc(-100% - 6px); box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
+.sim-tag.fire { background: #b3261e; }
+.sim-tag.mine { background: #24344d; }
+.sim-tag.below { translate: -50% 6px; }
+.simulating .leaflet-tooltip { display: none; }
+.sim-key { display: flex; align-items: center; gap: 3px; margin: 14px 0 0; color: var(--sub); font-size: 12px; }
+.sim-key i { width: 18px; height: 10px; border-radius: 3px; }
+.sim-key i:first-of-type { margin-left: 5px; }
+.sim-key i:last-of-type { margin-right: 5px; }
+.simulating .map-legend, .simulating .mode-seg { display: none; }
+@media (max-width: 780px) {
+  .sim-card { max-height: 52dvh; padding-top: 18px; }
+}
+
+.sim-now { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0 0; }
+.sim-now p { margin: 0; color: var(--ink); font-size: 18px; font-weight: 700; }
+.sim-now span { display: block; color: var(--sub); font-size: 13px; font-weight: 400; }
+.sim-now strong { margin-right: 2px; font-size: 42px; line-height: 1.1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.sim-now p:last-child strong { color: #b3261e; }
+.sim-player { display: flex; align-items: flex-end; gap: 10px; margin-top: 10px; }
+#btn-sim-play { display: grid; place-items: center; flex: none; width: 44px; height: 44px; margin-bottom: 12px; border: 0; border-radius: 50%; background: var(--main); cursor: pointer; }
+#btn-sim-play i { width: 0; height: 0; margin-left: 3px; border-style: solid; border-width: 8px 0 8px 13px; border-color: transparent transparent transparent #fff; }
+#btn-sim-play[data-playing="true"] i { width: 12px; height: 14px; margin: 0; border-width: 0 4px; border-color: #fff; }
+.sim-line { flex: 1; min-width: 0; }
+.sim-chart { position: relative; height: 72px; margin: 0 10px; padding-top: 32px; box-sizing: border-box; }
+.sim-chart svg { display: block; width: 100%; height: 40px; }
+.sim-chart .soon { fill: #ece6df; }
+.sim-chart .past { fill: #e0705a; }
+.sim-mark { position: absolute; top: 0; bottom: 0; border-left: 2px solid #24344d; }
+.sim-mark b { position: absolute; top: 0; left: 4px; color: #24344d; font-size: 11px; line-height: 14px; white-space: nowrap; }
+.sim-mark.left b { right: 6px; left: auto; }
+.sim-mark.engine { top: 16px; border-left: 2px dotted var(--sub); }
+.sim-mark.engine b { color: var(--sub); font-weight: 400; }
+#sim-time { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 28px; margin: -13px 0 0; background: transparent; cursor: pointer; position: relative; }
+#sim-time::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: #cfc8c0; }
+#sim-time::-moz-range-track { height: 4px; border-radius: 2px; background: #cfc8c0; }
+#sim-time::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; margin-top: -8px; border: 3px solid #fff; border-radius: 50%; background: #b3261e; box-shadow: 0 1px 5px rgba(0, 0, 0, .35); }
+#sim-time::-moz-range-thumb { width: 14px; height: 14px; border: 3px solid #fff; border-radius: 50%; background: #b3261e; box-shadow: 0 1px 5px rgba(0, 0, 0, .35); }
+.sim-scale { display: flex; justify-content: space-between; margin: -4px 0 0; color: var(--sub); font-size: 12px; }
+.sim-final { display: none; margin-top: 14px; }
+.sim-card.done .sim-final { display: block; animation: rise 0.45s ease-out; }
+
+/* 새로 연 건물 카드와 고른 자리의 효과 */
+.pick-ring::before, .pick-ring::after { content: ""; position: absolute; width: 90px; height: 90px; margin: -45px 0 0 -45px; border: 3px solid var(--main); border-radius: 50%; opacity: 0; animation: ring 1s ease-out; }
+.pick-ring::after { animation-delay: 0.5s; }
+.fresh .why-bar i { transform-origin: left; animation: stretch 0.9s 0.25s ease-out backwards; }
+.fresh .hero .scale i.on::after { animation: drop 0.4s 0.8s ease-out backwards; }
+.fresh.hot .tile { animation: warm 0.9s 0.3s ease-in-out 2; }
+@keyframes ring { from { transform: scale(0.2); opacity: 0.9; } to { transform: scale(1); opacity: 0; } }
+@keyframes stretch { from { transform: scaleX(0); } }
+@keyframes drop { from { transform: translateY(-8px); opacity: 0; } }
+@keyframes rise { from { transform: translateY(8px); opacity: 0; } }
+@keyframes warm { 50% { box-shadow: 0 0 0 7px rgba(224, 112, 90, 0.35); } }
+@media (prefers-reduced-motion: reduce) {
+  .pick-ring, .fresh .why-bar i, .fresh .hero .scale i.on::after, .fresh.hot .tile, .sim-card.done .sim-final { animation: none; }
+  .pick-ring::before, .pick-ring::after { display: none; }
+}
