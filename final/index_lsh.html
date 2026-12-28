@@ -18,6 +18,10 @@
   </header>
   <!-- 좌상단 플로팅 검색 · 상태 · 환경 설정 카드 -->
   <div class="floating-search" id="search-box">
+    <div id="view-tabs" class="view-tabs" role="group" aria-label="보기 방식">
+      <button type="button" data-view="risk" aria-pressed="true">위험도</button>
+      <button type="button" data-view="sim" aria-pressed="false">화재 시뮬레이션</button>
+    </div>
     <div class="search-row">
       <input
         id="search-input"
@@ -111,7 +115,6 @@
     <section class="block">
       <h3>옆 건물</h3>
       <div id="ic-near"></div>
-      <button id="btn-sim" class="sim-btn" type="button">주변에서 불이 나면?</button>
     </section>
 
     <details id="ic-more" class="ic-more">
@@ -149,16 +152,18 @@
       </div>
     </details>
   </aside>
-  <!-- 주변 화재 시뮬레이션: 건물 카드 자리에 대신 열린다 -->
-  <aside id="sim-card" class="info-card sim-card hidden" aria-label="주변 화재 시뮬레이션">
-    <div class="info-head">
-      <div class="info-title-wrap">
-        <h2>주변에서 불이 나면</h2>
-        <p class="ic-addr">지도에서 다른 건물을 누르면 그곳에서 불이 나요.</p>
-      </div>
-      <button id="btn-close-sim" class="close-btn" type="button" aria-label="건물 카드로 돌아가기">✕</button>
+  <!-- 화재 시뮬레이션 화면: 위쪽 탭을 누르면 건물 카드 자리에 대신 열린다 -->
+  <aside id="sim-card" class="info-card sim-card picking hidden" aria-label="화재 시뮬레이션">
+    <div class="sim-pick">
+      <h2>내 건물을 골라 주세요</h2>
+      <p>지도에서 건물을 누르거나 주소를 검색하세요. 가까운 건물에서 불이 났을 때 시간이 지나면 어디까지 번지는지 보여 드려요.</p>
+      <p id="sim-pick-msg" class="sim-pick-msg" role="status"></p>
     </div>
-    <p class="sim-from"><i></i><span id="sim-from"></span></p>
+    <dl class="sim-who">
+      <div><dt>내 건물</dt><dd id="sim-mine"></dd><button id="btn-sim-mine" type="button">바꾸기</button></div>
+      <div class="fire"><dt>불 난 곳</dt><dd id="sim-from"></dd></div>
+    </dl>
+    <p class="sim-tip">지도에서 다른 건물을 누르면 그곳에서 불이 나요.</p>
     <div class="sim-now">
       <p><span>불이 난 뒤</span><b id="sim-clock"></b></p>
       <p><span>이어질 수 있는 건물</span><strong id="sim-count">0</strong>동</p>

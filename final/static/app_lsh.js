@@ -58,6 +58,7 @@
     lshRequestToken: 0,
     searchedPoint: null,
     layerById: new Map(),
+    view: "risk", // 위험도(risk) 또는 화재 시뮬레이션(sim)
     pcyCache: new Map(),
     casualtyCache: new Map(),
     tiles: new Map(),
@@ -458,7 +459,7 @@
   }
 
   function buildBuildingTooltip(p) {
-    if (state.sim) return `<strong>${escapeHtml(p.name || "건물")}</strong>`;
+    if (state.view === "sim") return `<strong>${escapeHtml(p.name || "건물")}</strong>`;
     const cas = state.riskMode === "casualty" ? predictCasualty(p) : null;
     const ev = evaluateBuilding(p);
     const head = cas
@@ -475,7 +476,7 @@
     const fillColor = casLv ? casLv.color : GRADE_COLORS[dynamicGrade] || "#64748b";
     const isSelected = state.selectedId === p.id;
     // 시뮬레이션 중에는 불이 번지는 모습만 보이게 다른 건물은 회색으로 둔다
-    if (state.sim) return { color: "#a8ada3", weight: 0.6, opacity: 1, fillColor: isHover ? "#c9cdc4" : "#dcdfd8", fillOpacity: 1 };
+    if (state.view === "sim") return { color: "#a8ada3", weight: 0.6, opacity: 1, fillColor: isHover ? "#c9cdc4" : "#dcdfd8", fillOpacity: 1 };
     const zoom = map.getZoom();
 
     if (isSelected || isHover) {
@@ -782,7 +783,7 @@
   }
 
   function showInfoCard(feature) {
-    if (state.sim) return; // 시뮬레이션을 보는 동안에는 카드를 열지 않는다
+    if (state.view === "sim") return; // 시뮬레이션 화면에서는 위험도 카드를 열지 않는다
     const p = feature.properties;
     const prevId = state.selectedId;
     state.selectedId = p.id;
@@ -915,7 +916,9 @@
 
   function bindSheet() {
     window.addEventListener("popstate", () => {
-      if (state.selectedId !== null && !history.state?.card) closeInfoCard();
+      if (history.state?.card) return;
+      if (state.view === "sim") openView("risk");
+      else if (state.selectedId !== null) closeInfoCard();
     });
     el.sheetHandle.addEventListener("click", () => setSheet(!el.infoCard.classList.contains("full")));
     document.getElementById("ask").addEventListener("toggle", (e) => {
@@ -952,7 +955,15 @@
     pulseGroup.clearLayers();
     el.icScore.countTo = null;
     el.infoCard.classList.add("hidden");
-    if (history.state?.card) history.back();
+    if (state.view === "sim") askMine();
+    else if (history.state?.card) history.back();
+  }
+
+  // 지도나 검색에서 건물을 골랐을 때. 시뮬레이션 화면에서는 첫 건물이 내 건물, 그다음부터는 불 난 곳이 된다
+  function pickBuilding(feature) {
+    if (state.view === "risk") showInfoCard(feature);
+    else if (state.sim) startSim(feature);
+    else setMine(feature);
   }
 
   // 지도 한 칸의 건물을 그린다. 이미 그린 칸이면 바꿔 그린다
@@ -968,7 +979,7 @@
         shape.on({
           mouseover: () => shape.setStyle(styleBuilding(feature, true)),
           mouseout: () => shape.setStyle(styleBuilding(feature, false)),
-          click: () => (state.sim ? startSim(feature) : showInfoCard(feature)),
+          click: () => pickBuilding(feature),
         });
       },
     }).addTo(buildingGroup);
@@ -1239,6 +1250,45 @@
     return got.every((g) => g.status === "fulfilled");
   }
 
+  // 위험도 화면과 시뮬레이션 화면을 바꾼다. 보던 건물은 그대로 이어서 보여 준다
+  function openView(view) {
+    if (state.view === view) return;
+    const mine = state.selectedFeature;
+    endSim();
+    state.view = view;
+    const sim = view === "sim";
+    document.body.classList.toggle("simulating", sim);
+    document.querySelectorAll("#view-tabs button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
+    document.getElementById("sim-card").classList.toggle("hidden", !sim);
+    el.infoCard.classList.add("hidden");
+    [nearGroup, routeGroup, pulseGroup, pinGroup].forEach((group) => group.clearLayers());
+    state.layerById.forEach((shape) => shape.setStyle(styleBuilding(shape.feature, false)));
+    if (sim) {
+      if (mobile.matches && !history.state?.card) history.pushState({ card: true }, ""); // 뒤로 가기로 위험도 화면에 돌아온다
+      if (mine) setMine(mine);
+      else askMine();
+    } else if (mine) showInfoCard(mine);
+    else if (history.state?.card) history.back();
+  }
+
+  function askMine(message = "") {
+    endSim();
+    state.selectedId = null;
+    state.selectedFeature = null;
+    document.getElementById("sim-card").classList.add("picking");
+    document.getElementById("sim-pick-msg").textContent = message;
+  }
+
+  // 내 건물을 정하면 가장 가까운 옆 건물에서 불이 난 것으로 바로 시작한다
+  function setMine(feature) {
+    endSim();
+    state.selectedId = feature.properties.id;
+    state.selectedFeature = feature;
+    document.getElementById("sim-card").classList.remove("picking");
+    startSim();
+    if (!state.sim) askMine("그 건물은 둘레 150m 안에 다른 건물이 없어요. 다른 건물을 골라 주세요.");
+  }
+
   async function startSim(origin, range = state.sim?.range || 60, t = 0) {
     const mine = state.sim?.mine || state.selectedFeature;
     if (!mine || !state.layerById.has(mine.properties.id)) return;
@@ -1250,13 +1300,6 @@
     const wasLong = isLong();
     const sim = { mine, origin: from, range, t: calm.matches ? range : t, playing: !calm.matches, follow: true };
     state.sim = sim;
-    if (first) {
-      nearGroup.clearLayers();
-      document.body.classList.add("simulating");
-      el.infoCard.classList.add("hidden");
-      document.getElementById("sim-card").classList.remove("hidden");
-      state.layerById.forEach((shape) => shape.setStyle(styleBuilding(shape.feature, false)));
-    }
     document.querySelectorAll("#sim-range button").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.min) === range)));
     if (isLong()) {
       map.setMinZoom(15);
@@ -1278,7 +1321,7 @@
     const card = document.getElementById("sim-card");
     const done = card.classList.contains("done");
     card.classList.add("done");
-    const frame = [document.querySelector(".floating-controls").getBoundingClientRect().bottom, card.getBoundingClientRect().top];
+    const frame = [document.getElementById("search-box").getBoundingClientRect().bottom, card.getBoundingClientRect().top];
     card.classList.toggle("done", done);
     return frame;
   }
@@ -1303,10 +1346,8 @@
     simGroup.clearLayers();
     if (isLong()) map.setView(L.geoJSON(state.sim.mine).getBounds().getCenter(), 18, { animate: false });
     state.sim = null;
+    document.getElementById("sim-card").classList.remove("loading", "done");
     map.setMinZoom(MIN_ZOOM);
-    document.body.classList.remove("simulating");
-    document.getElementById("sim-card").classList.add("hidden");
-    state.layerById.forEach((shape) => shape.setStyle(styleBuilding(shape.feature, false)));
   }
 
   function simPath(seen, me) {
@@ -1714,7 +1755,8 @@
     if (between.length) items.push(`거치는 건물 가운데 ${between.length}동이 크게 번지기 쉬워요. (${kind(between[0])})`);
     items.push("대피가 먼저예요. 밖으로 나온 뒤 119에 신고하세요.");
 
-    document.getElementById("sim-from").textContent = `${origin.properties.name || "이 건물"}에서 불이 난다면`;
+    document.getElementById("sim-mine").textContent = state.sim.mine.properties.name || "이름 없는 건물";
+    document.getElementById("sim-from").textContent = origin.properties.name || "이름 없는 건물";
     document.getElementById("sim-clock").dataset.text = "";
     document.getElementById("sim-count").textContent = "";
     document.getElementById("sim-time").max = range;
@@ -1851,7 +1893,7 @@
     );
     if (found) {
       state.searchedPoint = null;
-      showInfoCard(found.feature);
+      pickBuilding(found.feature);
     } else if (allLoaded) {
       state.searchedPoint = null;
       closeInfoCard();
@@ -2209,7 +2251,8 @@
         if (state.riskMode !== btn.dataset.mode) setMode(btn.dataset.mode);
       });
     });
-    document.getElementById("btn-sim").addEventListener("click", () => startSim());
+    document.querySelectorAll("#view-tabs button").forEach((b) => b.addEventListener("click", () => openView(b.dataset.view)));
+    document.getElementById("btn-sim-mine").addEventListener("click", () => askMine());
     document.getElementById("btn-sim-play").addEventListener("click", () => {
       const { sim } = state;
       if (!sim.playing && sim.t >= sim.range) {
@@ -2237,11 +2280,6 @@
     document.getElementById("sim-time").addEventListener("input", (e) => {
       state.sim.playing = false;
       state.sim.t = Number(e.target.value);
-    });
-    document.getElementById("btn-close-sim").addEventListener("click", () => {
-      const { mine } = state.sim;
-      endSim();
-      showInfoCard(mine);
     });
     el.btnClosePcyModal.addEventListener("click", () => el.pcyModal.classList.add("hidden"));
     el.pcyModal.addEventListener("click", (e) => {
