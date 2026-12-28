@@ -190,7 +190,8 @@ def _build(tile: tuple[int, int], wait: bool) -> dict[str, Any]:
     if spbd_cut or bldg_cut:
         raise RuntimeError("이 구역은 건물이 너무 많아 불러올 수 없습니다.")
     stations, stations_ok = station_job.result()
-    if not stations_ok:  # 다음 칸에서 다시 찾아보게 한다
+    if not stations_ok:
+        print("[119안전센터를 받지 못함] 다음 칸에서 다시 찾습니다.", flush=True)
         with _LOCK:
             for job_key in [k for k, job in _JOBS.items() if job is station_job]:
                 del _JOBS[job_key]
@@ -327,7 +328,7 @@ def save_home_area() -> None:
     print("[지도 저장] 조치원읍 저장을 마쳤습니다. 다음부터는 바로 뜹니다.", flush=True)
     partial = sum(not data["complete"] for data in map(_load, home_tiles()) if data)
     if partial:
-        print(f"[지도 저장] {partial}칸은 가게나 건축물대장 정보를 다 받지 못했습니다. API 키를 확인해 주세요.", flush=True)
+        print(f"[지도 저장] {partial}칸은 가게나 건축물대장 정보를 다 받지 못했습니다. python scripts/check_keys.py로 이유를 볼 수 있습니다.", flush=True)
 
 
 def search_saved(query: str, size: int = 8) -> list[dict[str, Any]]:

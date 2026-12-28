@@ -15,6 +15,7 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
@@ -65,13 +66,17 @@ def load_bldg_hub_key() -> str:
     from scripts import vworld_service
 
     env_vals, _ = vworld_service.read_external_env()
-    return (
+    key = (
         os.environ.get("BLDG_HUB_API_KEY")
         or env_vals.get("BLDG_HUB_API_KEY")
         or os.environ.get("FIRE_API_KEY")
         or env_vals.get("FIRE_API_KEY")
         or ""
     ).strip()
+    if key.startswith("your_"):  # .env.example을 복사만 하고 고치지 않은 값
+        return ""
+    # 포털의 '인코딩' 키(%2B 등이 든 것)를 넣어도 되게 푼다. 요청할 때 다시 인코딩한다
+    return urllib.parse.unquote(key) if "%" in key else key
 
 
 def normalize_hub_roof(roof_cd_nm: str, etc_roof: str) -> str | None:
@@ -178,6 +183,32 @@ def _build_dong_lookup(records: list[dict[str, Any]]) -> dict[str, Any]:
     return {"count": len(records), "by_lot": by_lot, "by_road": by_road}
 
 
+def _request_json(url: str) -> dict[str, Any]:
+    """건축HUB에 요청한다. 잠깐 막힌 경우를 위해 두 번까지 다시 묻고, 안 되면 포털이 알려 준 이유로 예외를 던진다."""
+    reason = ""
+    for attempt in range(3):
+        if attempt:
+            time.sleep(attempt)
+        try:
+            req = urllib.request.Request(url, headers=HTTP_HEADERS)
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+            return json.loads(body)
+        except urllib.error.HTTPError as exc:
+            detail = " ".join(exc.read(300).decode("utf-8", errors="replace").split())
+            reason = f"HTTP {exc.code} {detail}".strip()
+            if exc.code in (401, 403):  # 키 문제는 다시 물어도 같다
+                break
+        except ValueError:  # 키가 틀리면 JSON 대신 XML로 이유를 준다
+            found = re.search(r"<returnAuthMsg>([^<]+)<", body) or re.search(r"<(?:errMsg|resultMsg)>([^<]+)<", body)
+            reason = found.group(1) if found else " ".join(body.split())[:120]
+            if "SERVICE_KEY" in reason or "ACCESS_DENIED" in reason:
+                break
+        except OSError as exc:
+            reason = f"연결 실패: {exc}"
+    raise RuntimeError(reason)
+
+
 def _fetch_dong_page(sigungu_cd: str, bjdong_cd: str, api_key: str, page: int) -> tuple[list[dict[str, Any]], int]:
     """표제부 한 쪽(최대 100건)과 전체 건수를 반환한다."""
     params = urllib.parse.urlencode({
@@ -188,12 +219,13 @@ def _fetch_dong_page(sigungu_cd: str, bjdong_cd: str, api_key: str, page: int) -
         "pageNo": str(page),
         "_type": "json",
     })
-    req = urllib.request.Request(f"{BLDG_HUB_URL}?{params}", headers=HTTP_HEADERS)
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    payload = _request_json(f"{BLDG_HUB_URL}?{params}")
     header = payload.get("response", {}).get("header", {})
-    if header.get("resultCode") != "00":
-        raise RuntimeError(f"건축HUB 오류: {header.get('resultMsg') or header.get('resultCode')}")
+    code = str(header.get("resultCode") or "")
+    if code in ("3", "03"):  # 자료가 없는 법정동(없어진 옛 코드 등). 실패가 아니다
+        return [], 0
+    if code not in ("0", "00"):
+        raise RuntimeError(f"{header.get('resultMsg') or '알 수 없는 응답'} (코드 {code or '없음'})")
     body = payload.get("response", {}).get("body", {})
     items_obj = body.get("items") or {}
     raw_items = items_obj.get("item") or [] if isinstance(items_obj, dict) else []
@@ -263,7 +295,8 @@ def get_dong_index(sigungu_cd: str, bjdong_cd: str, api_key: str) -> dict[str, A
                             json.dump(records, f, ensure_ascii=False, separators=(",", ":"))
                     except OSError:
                         pass
-            except Exception:
+            except Exception as exc:
+                print(f"[건축물대장을 받지 못함] 법정동 {sigungu_cd}{bjdong_cd}: {exc}", flush=True)
                 _DONG_FAILED_AT[key] = time.monotonic()
                 return None
 

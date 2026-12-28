@@ -39,7 +39,7 @@ def main() -> int:
     print(f"조치원읍 {len(ready)}칸, 건물 {buildings:,}채를 data/map_home에 담았습니다. ({total / 1048576:.1f}MB)")
     partial = sum(not data["complete"] for data in ready.values())
     if partial:
-        print(f"다만 {partial}칸은 가게나 건축물대장(지붕) 정보가 빠져 있습니다. API 키를 확인하고 서버를 다시 켜면 채워집니다.")
+        print(f"다만 {partial}칸은 가게나 건축물대장(지붕) 정보가 빠져 있습니다. python scripts/check_keys.py로 이유를 볼 수 있습니다.")
     return 0
 
 
