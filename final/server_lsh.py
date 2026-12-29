@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import threading
+import time
 
 import server
 from scripts import similar_fire_lsh
 
 
 def prepare_index() -> None:
+    time.sleep(3)  # 준비하는 동안 컴퓨터가 바빠지므로 첫 화면이 먼저 뜨게 한다. 그 전에 건물을 누르면 그때 바로 준비한다
     try:
         similar_fire_lsh.get_lsh_index()
     except Exception as exc:  # 이 색인이 없어도 지도와 위험도는 그대로 볼 수 있다

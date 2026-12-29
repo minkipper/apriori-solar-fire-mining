@@ -2273,6 +2273,7 @@
     document.getElementById("btn-sim-mine").addEventListener("click", () => askMine());
     document.getElementById("btn-sim-play").addEventListener("click", () => {
       const { sim } = state;
+      if (!sim) return;
       if (!sim.playing && sim.t >= sim.range) {
         sim.t = 0;
         if (isLong() && sim.follow) frameSim(false);
@@ -2281,7 +2282,7 @@
     });
     document.querySelectorAll("#sim-range button").forEach((b) => b.addEventListener("click", () => {
       const range = Number(b.dataset.min), { sim } = state;
-      if (range !== sim.range) startSim(sim.origin, range, Math.min(range, sim.t));
+      if (sim && range !== sim.range) startSim(sim.origin, range, Math.min(range, sim.t));
     }));
     // 사용자가 지도를 직접 움직이면 따라가며 넓히는 것을 멈춘다
     const letGo = () => { if (state.sim) state.sim.follow = false; };
@@ -2291,11 +2292,12 @@
     document.querySelector(".leaflet-control-zoom").addEventListener("click", letGo);
     // 손으로 옮길 때는 12시간이면 1시간씩, 1시간이면 1분씩 움직인다
     ["pointerdown", "keydown"].forEach((type) => document.getElementById("sim-time").addEventListener(type, (e) => {
-      if (type === "keydown" && e.key === "Tab") return;
+      if (!state.sim || (type === "keydown" && e.key === "Tab")) return;
       state.sim.playing = false;
       e.target.step = isLong() ? 60 : 1;
     }));
     document.getElementById("sim-time").addEventListener("input", (e) => {
+      if (!state.sim) return;  // 막대를 놓는 순간 시뮬레이션이 닫혔을 때
       state.sim.playing = false;
       state.sim.t = Number(e.target.value);
     });
