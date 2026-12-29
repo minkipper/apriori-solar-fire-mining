@@ -33,6 +33,11 @@ python scripts/mine_pcy_bonferroni_rules.py   # PCY (k=2) + 본페로니 125개 
 python fire_pipeline.py --csv data/소방청_화재현황_2020_2025.csv.gz --no-llm
 ```
 
+### 일부러 고장 내 보기 (약 5초, 인터넷과 API 키 필요 없음)
+```powershell
+python tests/test_errors.py
+```
+
 ---
 
 ## 2. 최종 폴더 구성
@@ -42,17 +47,31 @@ python fire_pipeline.py --csv data/소방청_화재현황_2020_2025.csv.gz --no-
 | **`FireRiskMap.exe`** | PR #4(보안 패치) · PR #5(향상도 정정·범례·한 줄 요약·`(추정)` 표기) · PR #6 반영 후 최종 재빌드한 단일 실행파일 (`30.44 MB`) |
 | **`METHOD_COMPARISON_REPORT.md`** | **측정법 · 알고리즘별 성능 및 차이 종합 비교 보고서** (A-Priori vs PCY, 무검정 vs 본페로니, 비율 배수 vs 향상도, 전수 vs MinHash·LSH, 기준선·기상·CART 비교 및 검증 프로토콜 차이 해설) |
 | **`화재_위험도_측정.mp4`** | 최종 완성본 실행 영상 (1920×1080 Full HD, 2분 25초, `16.89 MB`) |
-| `server_lsh.py`, `server.py` | 최종 웹 서버 실행기 및 4중 보안 패치(`.env` 차단, 무 CORS, Host·Content-Type 검증)가 적용된 API 프록시 |
+| `server_lsh.py`, `server.py` | 최종 웹 서버 실행기와 API 프록시 (보안과 오류 처리는 아래 3장) |
 | `index_lsh.html`, `report_lsh.html`, `static/` | 화재 위험도 지도 UI. 같은 페이지가 화면 폭에 따라 PC(왼쪽 결과 패널 + 지도)와 모바일(지도 + 아래에서 올라오는 카드, 780px 이하)로 바뀜 및 새 창 상세 분석 리포트 페이지 |
 | `scripts/` | 브이월드(`vworld_service.py`), 지도 저장과 불러오기(`building_tiles.py`), 건축HUB(`bldg_hub_service.py`), MinHash·LSH(`similar_fire_lsh.py`), PCY+본페로니(`mine_pcy_bonferroni_rules.py`), CART 트리(`decision_tree.py`), 시간 분할 검증(`validate_scores.py`) |
 | `data/` | 본페로니 검증 규칙 125개(`jochiwon_pcy_bonferroni_rules.json`), 인명피해 CART 트리(`casualty_tree.json`), 검증 결과(`validation_report.json`), 소방청 6개년 원본(`소방청_화재현황_2020_2025.csv.gz`), 저장해 둔 조치원읍 건물 지도(`map_home/`) |
 | `docs/` | 시간 분할 검증 원본 표(`validation.md`), **초기 README 대비 최종 구현 차이점 분석 보고서**(`.md`/`.pdf`), **14주차 최종 보고서 PDF**(`Week14_팀_최종보고서.pdf`) |
+| `tests/` | 고장 상황 18가지에서 서버가 어떻게 답하는지 확인하는 시험(`test_errors.py`) |
 | `fire_apriori.py`, `fire_pcy.py`, `fire_pipeline.py` | A-Priori · PCY 알고리즘 단독 구현 및 벤치마크 파이프라인 |
 | `.env.example` | 환경변수 설정 예시 파일 |
 
 ---
 
-## 3. 관련 최종 문서
+## 3. 보안과 오류 처리
+
+| 걱정한 일 | 지금 하는 일 |
+| :--- | :--- |
+| API 키가 새는 것 | 키는 서버만 읽는다. 오류 문구에 요청 주소가 섞여 나올 수 있어, 화면과 서버 창에 내보내기 전에 키를 가린다. `.env`와 코드는 주소를 알아도 받을 수 없다. |
+| 다른 웹사이트가 내 키의 사용량을 쓰는 것 | 브라우저가 알려 주는 요청 출처를 보고, 우리 화면이 아닌 곳에서 부르면 거절한다. |
+| 받아 온 자료에 코드가 섞여 실행되는 것 | 화면은 우리 서버에서 받은 파일만 실행한다(CSP). 지도 도구 Leaflet 1.9.4도 `static/leaflet/`에 담아 다른 사이트에서 받지 않는다. |
+| 브이월드가 멈추거나 키가 틀린 것 | '결과 없음'으로 보이지 않게 이유를 알려 주고, 저장해 둔 조치원읍에서 찾을 수 있으면 그것을 보여 준다. |
+| 자료 일부가 깨진 것 | 좌표가 깨진 건물, 깨진 저장 파일, 빈 가게 자료는 그것만 빼고 나머지를 보여 준다. |
+| 날씨가 안 오는 것 | 값을 지어내 보여 주지 않는다. 시간대와 계절은 시계로 정하고, 습도는 "보통"으로 두고 계산한다. |
+
+---
+
+## 4. 관련 최종 문서
 * **14주차 최종 보고서:** [`../week14/README.md`](../week14/README.md) · [`docs/Week14_팀_최종보고서.pdf`](docs/Week14_팀_최종보고서.pdf)
 * **초기 README 대비 최종 구현 차이점 보고서:** [`docs/초기_README_대비_최종구현_차이점_보고서.md`](docs/초기_README_대비_최종구현_차이점_보고서.md) · [`docs/초기_README_대비_최종구현_차이점_보고서.pdf`](docs/초기_README_대비_최종구현_차이점_보고서.pdf)
 * **측정법별 차이 종합 비교 보고서:** [`METHOD_COMPARISON_REPORT.md`](METHOD_COMPARISON_REPORT.md)

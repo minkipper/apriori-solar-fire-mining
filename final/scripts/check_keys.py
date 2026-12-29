@@ -24,11 +24,8 @@ def check(name: str, run: Callable[[], str]) -> bool:
         print(f"[됨]    {name}: {run()}")
         return True
     except Exception as exc:
-        text = str(exc)
-        for key in (vworld.load_vworld_config()[0], hub.load_bldg_hub_key()):
-            if key:
-                text = text.replace(key, "(키)")
-        print(f"[안 됨] {name}: {text}")
+        why = f" / {exc.__cause__}" if exc.__cause__ else ""
+        print(f"[안 됨] {name}: {vworld.mask_keys(f'{exc}{why}')}")
         return False
 
 

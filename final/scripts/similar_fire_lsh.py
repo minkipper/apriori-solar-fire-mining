@@ -14,7 +14,6 @@ from __future__ import annotations
 import csv
 import gzip
 import json
-import os
 import random
 import sys
 import threading
@@ -137,12 +136,10 @@ def _parse_dt(val: str | None) -> datetime | None:
     v = (val or "").strip()
     if not v:
         return None
-    if v.isdigit():
+    if v.isdigit() and (len(v) == 12 or len(v) >= 14):
+        # 같은 형식만 30만 번 읽으므로 strptime 대신 자리로 자른다(약 10배 빠르다)
         try:
-            if len(v) >= 14:
-                return datetime.strptime(v[:14], "%Y%m%d%H%M%S")
-            if len(v) == 12:
-                return datetime.strptime(v, "%Y%m%d%H%M")
+            return datetime(int(v[:4]), int(v[4:6]), int(v[6:8]), int(v[8:10]), int(v[10:12]), int(v[12:14] or 0))
         except ValueError:
             return None
     try:
@@ -172,7 +169,7 @@ def _resolve_data_file(rel_name: str) -> Path:
         p = base / rel_name
         if p.exists():
             return p
-    raise FileNotFoundError(f"데이터 파일을 찾을 수 없습니다: {rel_name}")
+    raise RuntimeError(f"data 폴더에 {rel_name} 파일이 없습니다.")
 
 
 def _build_row_basket(row: dict[str, str]) -> tuple[set[str], datetime | None]:
@@ -269,7 +266,12 @@ class SimilarFireLSHIndex:
         self.pattern_sets: list[frozenset[int]] = []
         self.pattern_sigs: list[tuple[int, ...]] = []
         self.pattern_records: list[list[int]] = []
-        pattern_map: dict[frozenset[int], int] = {}
+        pattern_map: dict[frozenset[str], int] = {}
+        # 15만 건에 되풀이해서 나오는 글자(지역, 소방서, 원인 등)를 한 벌만 들고 있게 해서 메모리를 아낀다
+        shared: dict[str, str] = {}
+
+        def share(text: str) -> str:
+            return shared.setdefault(text, text)
 
         self.band_buckets: list[dict[tuple[int, ...], list[int]]] = [
             defaultdict(list) for _ in range(NUM_BANDS)
@@ -287,11 +289,13 @@ class SimilarFireLSHIndex:
                 if len(base_items) < 3:
                     continue
 
-                fset = self._encode_feature_ids(base_items)
-                pid = pattern_map.get(fset)
+                # 조건이 같은 화재는 서명도 같으므로 처음 나온 조건일 때만 계산한다
+                pattern = frozenset(base_items)
+                pid = pattern_map.get(pattern)
                 if pid is None:
                     pid = len(self.pattern_sets)
-                    pattern_map[fset] = pid
+                    pattern_map[pattern] = pid
+                    fset = self._encode_feature_ids(base_items)
                     sig = self._compute_minhash(fset)
                     self.pattern_sets.append(fset)
                     self.pattern_sigs.append(sig)
@@ -328,7 +332,7 @@ class SimilarFireLSHIndex:
                 igobj = _clean(row.get("FRST_IGOBJ_SCLSF_NM")) or _clean(row.get("FRST_IGOBJ_LCLSF_NM"))
                 cause_str = f"{cause_l}({cause_s})" if cause_s and cause_s != cause_l else cause_l
                 spread_str = _clean(row.get("CMBS_EXPOBJ_SCLSF_NM")) or _clean(row.get("CMBS_EXPOBJ_LCLSF_NM")) or "미상"
-                dt_str = dt.strftime("%Y-%m-%d %H:%M") if dt else (row.get("RCPT_DT") or "")[:8]
+                dt_str = dt.isoformat(" ", "minutes") if dt else (row.get("RCPT_DT") or "")[:8]
 
                 rec_id = len(self.records)
                 # 튜플로 경량 저장 (메모리 절감)
@@ -336,21 +340,21 @@ class SimilarFireLSHIndex:
                     (
                         pid,        # 0: pattern_id
                         dt_str,     # 1: 발생일시
-                        ctpv,       # 2: 시도
-                        sgg,        # 3: 시군구
-                        frstn,      # 4: 소방서
-                        cntr,       # 5: 안전센터
-                        place_str,  # 6: 장소분류
-                        struct_str, # 7: 건물구조·층수
-                        cause_str,  # 8: 발화요인
-                        igobj,      # 9: 최초착화물
-                        spread_str, # 10: 연소확대물
+                        share(ctpv),       # 2: 시도
+                        share(sgg),        # 3: 시군구
+                        share(frstn),      # 4: 소방서
+                        share(cntr),       # 5: 안전센터
+                        share(place_str),  # 6: 장소분류
+                        share(struct_str), # 7: 건물구조·층수
+                        share(cause_str),  # 8: 발화요인
+                        share(igobj),      # 9: 최초착화물
+                        share(spread_str), # 10: 연소확대물
                         prop_krw,      # 11: 재산피해(천원)
                         dth,           # 12: 사망
                         inj,           # 13: 부상
-                        place_l_clean, # 14: 장소대분류
-                        place_m_clean, # 15: 장소중분류
-                        place_s_clean, # 16: 장소소분류
+                        share(place_l_clean), # 14: 장소대분류
+                        share(place_m_clean), # 15: 장소중분류
+                        share(place_s_clean), # 16: 장소소분류
                     )
                 )
                 self.pattern_records[pid].append(rec_id)

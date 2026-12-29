@@ -52,6 +52,7 @@
     casualtyTree: null,
     riskMode: "casualty",
     weatherMode: "live",
+    searchToken: 0,
     temperature: null,
     ...clockItems(),
     humidity: 50,
@@ -147,6 +148,28 @@
   function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));
   }
+
+  // 서버에 묻고 JSON을 받는다. 서버가 꺼졌거나 이상한 답이 와도 사람이 알아볼 수 있는 이유로 바꾼다
+  async function callApi(url, options) {
+    let resp;
+    try {
+      resp = await fetch(url, options);
+    } catch (err) {
+      if (err.name === "AbortError") throw err;
+      throw new Error("서버에 연결할 수 없어요. 서버 창이 켜져 있는지 확인해 주세요.");
+    }
+    const data = await resp.json().catch((err) => {
+      if (err.name === "AbortError") throw err;
+      return null;
+    });
+    if (!resp.ok || !data || data.error) {
+      throw Object.assign(new Error(data?.error || `서버가 답하지 못했어요. (HTTP ${resp.status})`), { noKey: data?.no_key });
+    }
+    return data;
+  }
+
+  const postJson = (url, body) =>
+    callApi(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
   function escapeHtml(str) {
     return String(str ?? "")
@@ -595,27 +618,19 @@
       '<div class="ai-loading">소방청 6개년 건축물 화재 데이터에서 해당 지역 이력과 유사 사례를 검색 중...</div>';
 
     try {
-      const resp = await fetch("/api/fires/similar", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          static_basket: getStaticBasket(p),
-          env_items: [state.timeItem, state.seasonItem, getHumidityBasketItem()],
-          address: p.address || "",
-          subdistrict: p.subdistrict || "",
-          nearest_fire_station: p.nearest_fire_station || "",
-          usage: p.usage || "",
-          building_name: p.name || "",
-          fire_poi_types: p.fire_poi_types || [],
-          top_k: 3,
-          prefer_casualty: cardMode(p) === "casualty",
-        }),
+      const data = await postJson("/api/fires/similar", {
+        static_basket: getStaticBasket(p),
+        env_items: [state.timeItem, state.seasonItem, getHumidityBasketItem()],
+        address: p.address || "",
+        subdistrict: p.subdistrict || "",
+        nearest_fire_station: p.nearest_fire_station || "",
+        usage: p.usage || "",
+        building_name: p.name || "",
+        fire_poi_types: p.fire_poi_types || [],
+        top_k: 3,
+        prefer_casualty: cardMode(p) === "casualty",
       });
-      const data = await resp.json();
       if (token !== state.lshRequestToken) return;
-      if (!resp.ok || data.error) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
-      }
       state.lshCache.set(cacheKey, data);
       renderLshCasesResult(data);
     } catch (err) {
@@ -740,16 +755,8 @@
     };
 
     try {
-      const resp = await fetch("/api/ai/checklist", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await resp.json();
+      const data = await postJson("/api/ai/checklist", payload);
       if (token !== state.aiRequestToken) return;
-      if (!resp.ok || data.error) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
-      }
       state.aiChecklistCache.set(cacheKey, data);
       renderAiChecklist(data);
       el.btnGenAiChecklist.textContent = "다시 생성";
@@ -1933,12 +1940,7 @@
   // 지금 화면에 걸친 칸. 12시간 시뮬레이션에서는 지도를 넓게 보므로 화면 대신 불 난 곳 둘레만 받는다
   const visibleTiles = () => tilesIn(isLong() ? simArea(state.sim.origin) : map.getBounds());
 
-  async function fetchTile(tile, query, signal) {
-    const resp = await fetch(`/api/buildings/tile?x=${tile.x}&y=${tile.y}${query}`, { signal });
-    const data = await resp.json();
-    if (!resp.ok || data.error) throw Object.assign(new Error(data.error || resp.status), { noKey: data.no_key });
-    return data;
-  }
+  const fetchTile = (tile, query, signal) => callApi(`/api/buildings/tile?x=${tile.x}&y=${tile.y}${query}`, { signal });
 
   // 화면에 걸친 칸 가운데 아직 없는 칸만 받는다. 저장된 칸은 바로 뜨고, 없던 칸은 건물부터 뜬다.
   // 다 그린 뒤에 덜 온 정보나 하루 지난 칸을 다시 확인해서, 달라진 칸만 바꿔 그린다.
@@ -2003,12 +2005,13 @@
   async function runSearch() {
     const q = el.searchInput.value.trim();
     if (!q) return;
+    const token = ++state.searchToken;  // 연달아 검색하면 마지막에 찾은 것만 보여 준다
     el.searchResults.innerHTML = '<div class="sr-item muted">검색 중...</div>';
     el.searchResults.classList.remove("hidden");
 
     try {
-      const resp = await fetch(`/api/vworld/search?q=${encodeURIComponent(q)}`);
-      const data = await resp.json();
+      const data = await callApi(`/api/vworld/search?q=${encodeURIComponent(q)}`);
+      if (token !== state.searchToken) return;
       const rawItems = data.items || [];
       const seenLabels = new Set();
       const items = rawItems.filter((it) => {
@@ -2020,7 +2023,7 @@
         return true;
       });
       if (items.length === 0) {
-        el.searchResults.innerHTML = `<div class="sr-item muted">${data.error || "검색 결과가 없습니다."}</div>`;
+        el.searchResults.innerHTML = '<div class="sr-item muted">검색 결과가 없습니다.</div>';
         return;
       }
       el.searchResults.innerHTML = "";
@@ -2039,7 +2042,8 @@
         el.searchResults.appendChild(btn);
       });
     } catch (err) {
-      el.searchResults.innerHTML = `<div class="sr-item muted">검색 오류: ${err.message}</div>`;
+      if (token !== state.searchToken) return;
+      el.searchResults.innerHTML = `<div class="sr-item muted">${escapeHtml(err.message)}</div>`;
     }
   }
 
@@ -2118,9 +2122,9 @@
 
   function applyLiveWeatherData(w) {
     state.liveWeather = w;
-    if (typeof w.temperature === "number") state.temperature = w.temperature;
+    if (typeof w.temperature_c === "number") state.temperature = w.temperature_c;
     if (typeof w.humidity === "number") state.humidity = clamp(Math.round(w.humidity), 0, 100);
-    if (typeof w.wind_speed === "number") state.wind = clamp(Number(w.wind_speed), 0, 25);
+    if (typeof w.wind_ms === "number") state.wind = clamp(w.wind_ms, 0, 25);
     if (w.time_item) state.timeItem = w.time_item;
     if (w.season_item) state.seasonItem = w.season_item;
 
@@ -2140,9 +2144,7 @@
       return;
     }
     try {
-      const resp = await fetch(`/api/weather?lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}`);
-      if (!resp.ok) throw new Error("weather fetch failed");
-      const w = await resp.json();
+      const w = await callApi(`/api/weather?lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}`);
       state.lastWeatherLat = c.lat;
       state.lastWeatherLon = c.lng;
       if (force || state.weatherMode === "live") {
@@ -2226,9 +2228,10 @@
     el.sliderHumidity.addEventListener("input", () => {
       document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
       state.weatherMode = "sim";
+      const before = getHumidityBasketItem();
       state.humidity = Number(el.sliderHumidity.value);
       updateEnvUiSync();
-      restyleAll();
+      if (getHumidityBasketItem() !== before) restyleAll();  // 점수는 건조, 보통, 습함이 바뀔 때만 달라진다
     });
 
     document.querySelectorAll(".preset-btn").forEach((btn) => {

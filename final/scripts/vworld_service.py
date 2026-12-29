@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -126,6 +127,7 @@ USABILITY_PREFIX_MAP: dict[str, str] = {
     "21": "창고/공장시설",
 }
 
+_USED_KEYS: set[str] = set()  # mask_keys가 가릴 값
 _CACHE_LOCK = threading.Lock()
 _STATION_CACHE: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
 _WEATHER_CACHE: OrderedDict[tuple[float, float], tuple[float, dict[str, Any]]] = OrderedDict()
@@ -158,23 +160,10 @@ def fetch_fire_prone_pois(
         kw, type_label, weight, allowed_cats, is_dining = spec
         found: list[dict[str, Any]] = []
         for page in range(1, 9):
-            params = {
-                "service": "search",
-                "request": "search",
-                "version": "2.0",
-                "crs": "EPSG:4326",
-                "bbox": bbox_str,
-                "size": "100",
-                "page": str(page),
-                "query": kw,
-                "type": "place",
-                "format": "json",
-                "key": key,
-            }
-            data = _fetch_json("https://api.vworld.kr/req/search?" + urllib.parse.urlencode(params), timeout=8)
-            resp = data.get("response", {})
-            items = resp.get("result", {}).get("items", [])
-            total_pages = int(resp.get("page", {}).get("total", "1") or "1")
+            params = {"bbox": bbox_str, "size": "100", "page": str(page), "query": kw, "type": "place", "key": key}
+            resp = _search(params, timeout=8, retries=2)
+            items = _dict_list(_dig(resp, "result", "items"))
+            total_pages = _total_pages(resp)
 
             for it in items:
                 cat = (it.get("category") or "").strip()
@@ -183,13 +172,12 @@ def fetch_fire_prone_pois(
                 title = (it.get("title") or "").replace("<b>", "").replace("</b>", "").strip()
                 if not title:
                     continue
-                pt = it.get("point", {})
                 try:
-                    lon = float(pt.get("x"))
-                    lat = float(pt.get("y"))
+                    lon = float(_dig(it, "point", "x"))
+                    lat = float(_dig(it, "point", "y"))
                 except (TypeError, ValueError):
                     continue
-                road = (it.get("address") or {}).get("road") or ""
+                road = _dig(it, "address", "road") or ""
                 found.append({
                     "title": title,
                     "category": cat,
@@ -214,6 +202,8 @@ def fetch_fire_prone_pois(
                 if dk not in dedup or p["weight"] > dedup[dk]["weight"]:
                     dedup[dk] = p
     return list(dedup.values())
+
+
 def fetch_live_weather(lat: float, lon: float) -> dict[str, Any]:
     """Open-Meteo API로 지정 좌표의 실시간 기온(℃)·습도(%)·풍속(m/s) 및 한국 시간대·계절을 조회한다."""
     cache_key = (round(lat, 2), round(lon, 2))
@@ -234,13 +224,13 @@ def fetch_live_weather(lat: float, lon: float) -> dict[str, Any]:
         }
     )
     url = f"https://api.open-meteo.com/v1/forecast?{params}"
-    data = _fetch_json(url, timeout=8, retries=1)
-    curr = data.get("current") or {}
-
-    temp_c = round(float(curr.get("temperature_2m", 15.0)), 1)
-    humidity = int(round(float(curr.get("relative_humidity_2m", 50.0))))
-    humidity = max(0, min(100, humidity))
-    wind_ms = round(max(0.0, float(curr.get("wind_speed_10m", 2.0))), 1)
+    curr = _dig(_fetch_json(url, timeout=8, retries=1, service="날씨(Open-Meteo)"), "current")
+    try:
+        temp_c = round(float(curr["temperature_2m"]), 1)
+        humidity = max(0, min(100, round(float(curr["relative_humidity_2m"]))))
+        wind_ms = round(max(0.0, float(curr["wind_speed_10m"])), 1)
+    except (KeyError, TypeError, ValueError):  # 값이 비면 지어내지 않고, 화면이 시계만 보고 정하게 한다
+        raise RuntimeError("날씨(Open-Meteo) 응답에 값이 없습니다.") from None
     obs_str = str(curr.get("time") or "")
 
     hour = 12
@@ -316,12 +306,25 @@ def find_external_env_path() -> Path | None:
     return None
 
 
+def _read_env_text(path: Path) -> str:
+    """메모장은 파일 앞에 표시(BOM)를 붙이거나 CP949로 저장하기도 하므로 둘 다 읽는다."""
+    raw = path.read_bytes()
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp949", errors="replace")
+
+
 def read_external_env() -> tuple[dict[str, str], Path | None]:
     """외부 .env 파일 내용을 파싱하여 (dict, 경로)로 반환한다."""
     env_vals: dict[str, str] = {}
     env_file = find_external_env_path()
     if env_file is not None:
-        for raw in env_file.read_text(encoding="utf-8").splitlines():
+        try:
+            text = _read_env_text(env_file)
+        except OSError:  # 다른 프로그램이 쓰는 중이거나 권한이 없음. 키가 없을 때처럼 저장한 지도로 계속한다
+            return env_vals, None
+        for raw in text.splitlines():
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
@@ -330,26 +333,85 @@ def read_external_env() -> tuple[dict[str, str], Path | None]:
     return env_vals, env_file
 
 
+def load_key(*names: str) -> str:
+    """환경변수나 .env에서 API 키를 읽는다. .env.example을 복사만 하고 고치지 않은 값은 없는 것으로 본다."""
+    env_vals, _ = read_external_env()
+    for value in (v for n in names for v in (os.environ.get(n), env_vals.get(n))):
+        key = (value or "").strip()
+        if key and not key.startswith(("your_", "여기에")):
+            _USED_KEYS.update({key, urllib.parse.quote(key, safe=""), urllib.parse.unquote(key)})
+            return key
+    return ""
+
+
+def mask_keys(text: object) -> str:
+    """오류 문구에는 요청 주소가 통째로 들어가기도 한다. 화면이나 서버 창에 내보내기 전에 API 키를 가린다."""
+    out = str(text)
+    for key in sorted(_USED_KEYS, key=len, reverse=True):
+        out = out.replace(key, "(키)")
+    return out
+
+
 def load_vworld_config() -> tuple[str, str]:
     """환경변수 또는 외부 .env 파일에서 브이월드 인증키와 도메인을 읽어온다."""
     env_vals, _ = read_external_env()
-    key = (os.environ.get("VWORLD_API_KEY") or env_vals.get("VWORLD_API_KEY", "")).strip()
+    key = load_key("VWORLD_API_KEY")
     domain = (os.environ.get("VWORLD_DOMAIN") or env_vals.get("VWORLD_DOMAIN", "http://localhost:8000")).strip()
     return key, domain
 
 
-def _fetch_json(url: str, timeout: int = 18, retries: int = 2) -> dict[str, Any]:
-    last_err: Exception | None = None
+def _fetch_json(url: str, timeout: int = 18, retries: int = 2, service: str = "브이월드") -> dict[str, Any]:
+    """JSON을 받아 온다. 실패하면 이유를 담아 RuntimeError를 던진다. 주소(키가 들어 있음)는 이유에 넣지 않는다."""
+    reason, cause = "", None
     for attempt in range(1, retries + 1):
         try:
             req = urllib.request.Request(url, headers=HTTP_HEADERS)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8", errors="replace"))
-        except Exception as exc:
-            last_err = exc
-            if attempt < retries:
-                time.sleep(0.7 * attempt)
-    raise RuntimeError(f"V-World 요청 실패: {last_err}")
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(data, dict):
+                return data
+            reason = "예상과 다른 응답"
+        except urllib.error.HTTPError as exc:
+            reason, cause = f"HTTP {exc.code}", exc
+            if exc.code < 500 and exc.code != 429:  # 요청이나 키가 잘못된 것이라 다시 물어도 같다
+                break
+        except ValueError as exc:
+            reason, cause = "JSON이 아닌 응답", exc
+        except (OSError, http.client.HTTPException) as exc:
+            late = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+            reason, cause = "응답이 너무 늦음" if late else "연결할 수 없음", exc
+        if attempt < retries:
+            time.sleep(0.7 * attempt)
+    raise RuntimeError(f"{service} 요청 실패 ({reason})") from cause
+
+
+def _dig(data: Any, *path: str) -> Any:
+    """겹겹이 든 응답에서 값을 꺼낸다. 중간이 비었거나 모양이 다르면 None."""
+    for name in path:
+        data = data.get(name) if isinstance(data, dict) else None
+    return data
+
+
+def _search(params: dict[str, str], timeout: int, retries: int = 1) -> dict[str, Any]:
+    """브이월드 검색 API를 부른다. 키가 틀리면 200으로 답하면서 본문에 오류를 적어 주므로 그것도 실패로 본다."""
+    url = "https://api.vworld.kr/req/search?" + urllib.parse.urlencode(
+        {"service": "search", "request": "search", "version": "2.0", "crs": "EPSG:4326", "format": "json", **params}
+    )
+    resp = _dig(_fetch_json(url, timeout=timeout, retries=retries), "response")
+    if not isinstance(resp, dict) or resp.get("status") == "ERROR":
+        raise RuntimeError(mask_keys(f"브이월드 검색 오류: {_dig(resp, 'error', 'text') or '예상과 다른 응답'}"))
+    return resp
+
+
+def _dict_list(value: Any) -> list[dict[str, Any]]:
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
+
+
+def _total_pages(resp: Any) -> int:
+    try:
+        return int(_dig(resp, "page", "total") or 1)
+    except (TypeError, ValueError):
+        return 1
 
 
 def to_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -390,6 +452,14 @@ def _ring_centroid_and_area(ring: list[list[float]]) -> tuple[float, float, floa
 
 
 def round_geometry_and_metrics(geom: dict[str, Any]) -> tuple[dict[str, Any] | None, float, float, float]:
+    """좌표를 정리한다. 좌표가 깨진 건물은 None으로 돌려줘, 그 건물만 빼고 나머지는 그리게 한다."""
+    try:
+        return _round_geometry(geom)
+    except (TypeError, ValueError, IndexError):
+        return None, 0.0, 0.0, 0.0
+
+
+def _round_geometry(geom: dict[str, Any]) -> tuple[dict[str, Any] | None, float, float, float]:
     """Polygon/MultiPolygon 좌표를 소수점 7자리로 정리하고 중심점(lat, lon)과 바닥면적(m2)을 반환한다."""
     gtype = geom.get("type")
     coords = geom.get("coordinates")
@@ -478,17 +548,17 @@ def _fetch_data_layer_bbox_checked(
             "format": "json",
         }
         data = _fetch_json("https://api.vworld.kr/req/data?" + urllib.parse.urlencode(params), timeout=20, retries=2)
-        resp = data.get("response", {})
-        status = resp.get("status")
+        resp = _dig(data, "response")
+        status = _dig(resp, "status")
         if status == "NOT_FOUND":
             return [], 0
         if status != "OK":
-            err_msg = resp.get("error", {}).get("text", status)
+            err_msg = _dig(resp, "error", "text") or status
             if "유효한 범위" in str(err_msg) or "10km" in str(err_msg):
                 return [], max_pages + 1
-            raise RuntimeError(f"V-World {layer} 오류: {err_msg}")
-        batch = resp.get("result", {}).get("featureCollection", {}).get("features", [])
-        return batch, int(resp.get("page", {}).get("total", "1") or "1")
+            raise RuntimeError(mask_keys(f"브이월드 {layer} 오류: {err_msg}"))
+        batch = _dict_list(_dig(resp, "result", "featureCollection", "features"))
+        return batch, _total_pages(resp)
 
     features, total_pages = fetch_page(1)
     if total_pages > max_pages:
@@ -498,84 +568,6 @@ def _fetch_data_layer_bbox_checked(
             for batch, _ in pool.map(fetch_page, range(2, total_pages + 1)):
                 features.extend(batch)
     return features, False
-
-
-def _fetch_data_layer_bbox(
-    layer: str,
-    bbox_str: str,
-    key: str,
-    domain: str,
-    max_pages: int = 4,
-) -> list[dict[str, Any]]:
-    """하위 호환용 래퍼: max_pages 범위 내에서 피처 목록을 수집한다."""
-    features: list[dict[str, Any]] = []
-    for page in range(1, max_pages + 1):
-        params = {
-            "service": "data",
-            "request": "GetFeature",
-            "data": layer,
-            "key": key,
-            "domain": domain,
-            "geomFilter": f"BOX({bbox_str})",
-            "size": "1000",
-            "page": str(page),
-            "crs": "EPSG:4326",
-            "format": "json",
-        }
-        url = "https://api.vworld.kr/req/data?" + urllib.parse.urlencode(params)
-        data = _fetch_json(url, timeout=20, retries=2)
-        resp = data.get("response", {})
-        status = resp.get("status")
-        if status == "NOT_FOUND":
-            break
-        if status != "OK":
-            err_msg = resp.get("error", {}).get("text", status)
-            if "유효한 범위" in str(err_msg) or "10km" in str(err_msg):
-                return [], True
-            raise RuntimeError(f"V-World {layer} 오류: {err_msg}")
-
-        batch = resp.get("result", {}).get("featureCollection", {}).get("features", [])
-        features.extend(batch)
-        total_pages = int(resp.get("page", {}).get("total", "1") or "1")
-        if page >= total_pages or len(batch) < 1000:
-            break
-    return features
-
-
-def fetch_layer_tiled(
-    layer: str,
-    min_lon: float,
-    min_lat: float,
-    max_lon: float,
-    max_lat: float,
-    key: str,
-    domain: str,
-    nx: int = 2,
-    ny: int = 2,
-    max_pages_per_tile: int = 8,
-) -> list[dict[str, Any]]:
-    """넓은 영역(읍·면·동 전체 등)을 격자로 나누어 누락 없이 수집하고 중복을 제거한다."""
-    dx = (max_lon - min_lon) / nx
-    dy = (max_lat - min_lat) / ny
-    tiles = []
-    for ix in range(nx):
-        for iy in range(ny):
-            x0 = round(min_lon + ix * dx, 6)
-            x1 = round(min_lon + (ix + 1) * dx, 6)
-            y0 = round(min_lat + iy * dy, 6)
-            y1 = round(min_lat + (iy + 1) * dy, 6)
-            tiles.append(f"{x0},{y0},{x1},{y1}")
-
-    dedup: dict[str, dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futs = [pool.submit(_fetch_data_layer_bbox, layer, tb, key, domain, max_pages_per_tile) for tb in tiles]
-        for fut in futs:
-            for feat in fut.result():
-                fid = str(feat.get("id") or "")
-                if not fid:
-                    fid = hashlib.md5(json.dumps(feat.get("geometry"), sort_keys=True).encode()).hexdigest()
-                dedup[fid] = feat
-    return list(dedup.values())
 
 
 def search_vworld_places(query: str, size: int = 8) -> list[dict[str, Any]]:
@@ -615,38 +607,26 @@ def search_vworld_places(query: str, size: int = 8) -> list[dict[str, Any]]:
 
     # 1) 장소(POI) 및 도로명·지번 검색 (동일 단지 내 중복 동 제거를 고려해 넉넉히 조회)
     fetch_size = max(size * 3, 24)
+    failure: RuntimeError | None = None
     for search_type, category in [("place", ""), ("address", "road"), ("address", "parcel")]:
         if len(results) >= size:
             break
-        params: dict[str, str] = {
-            "service": "search",
-            "request": "search",
-            "version": "2.0",
-            "crs": "EPSG:4326",
-            "size": str(fetch_size),
-            "page": "1",
-            "query": q,
-            "type": search_type,
-            "format": "json",
-            "key": key,
-        }
+        params = {"size": str(fetch_size), "page": "1", "query": q, "type": search_type, "key": key}
         if category:
             params["category"] = category
         try:
-            data = _fetch_json("https://api.vworld.kr/req/search?" + urllib.parse.urlencode(params), timeout=10, retries=1)
-            items = data.get("response", {}).get("result", {}).get("items", [])
-            for it in items:
-                pt = it.get("point", {})
-                addr_obj = it.get("address", {})
-                road = addr_obj.get("road") or ""
-                parcel = addr_obj.get("parcel") or ""
-                addr_str = road or parcel
-                title = it.get("title") or addr_str or q
-                cat = it.get("category") or ("도로명주소" if category == "road" else "지번주소")
-                add_item(title, addr_str, cat, pt.get("x"), pt.get("y"))
-        except Exception:
+            resp = _search(params, timeout=10)
+        except RuntimeError as exc:
+            failure = exc
             continue
+        for it in _dict_list(_dig(resp, "result", "items")):
+            addr_str = str(_dig(it, "address", "road") or _dig(it, "address", "parcel") or "")
+            title = str(it.get("title") or addr_str or q)
+            cat = str(it.get("category") or ("도로명주소" if category == "road" else "지번주소"))
+            add_item(title, addr_str, cat, _dig(it, "point", "x"), _dig(it, "point", "y"))
 
+    if failure and not results:  # 연결이 안 된 것을 '결과 없음'으로 보이지 않게 한다
+        raise failure
     return results[:size]
 
 
@@ -674,23 +654,10 @@ def fetch_nearby_fire_stations(q_lon: float, q_lat: float, key: str) -> tuple[li
     search_bbox = f"{q_lon - 0.11:.5f},{q_lat - 0.09:.5f},{q_lon + 0.11:.5f},{q_lat + 0.09:.5f}"
 
     def _query_station_kw(kw: str) -> list[dict[str, Any]] | None:
-        params = {
-            "service": "search",
-            "request": "search",
-            "version": "2.0",
-            "crs": "EPSG:4326",
-            "bbox": search_bbox,
-            "size": "15",
-            "page": "1",
-            "query": kw,
-            "type": "place",
-            "format": "json",
-            "key": key,
-        }
+        params = {"bbox": search_bbox, "size": "15", "page": "1", "query": kw, "type": "place", "key": key}
         try:
-            data = _fetch_json("https://api.vworld.kr/req/search?" + urllib.parse.urlencode(params), timeout=8, retries=1)
-            return data.get("response", {}).get("result", {}).get("items", [])
-        except Exception:
+            return _dict_list(_dig(_search(params, timeout=8), "result", "items"))
+        except RuntimeError:
             return None
 
     with ThreadPoolExecutor(max_workers=2) as st_pool:
@@ -704,21 +671,19 @@ def fetch_nearby_fire_stations(q_lon: float, q_lat: float, key: str) -> tuple[li
                 continue
             if not any(tok in title or tok in cat for tok in ("소방", "119", "안전센터", "구조대")):
                 continue
-            pt = it.get("point", {})
             try:
-                lon = round(float(pt.get("x")), 6)
-                lat = round(float(pt.get("y")), 6)
+                lon = round(float(_dig(it, "point", "x")), 6)
+                lat = round(float(_dig(it, "point", "y")), 6)
             except (TypeError, ValueError):
                 continue
             seen_names.add(title)
-            addr_obj = it.get("address", {})
             st_type = "소방서" if "소방서" in title else ("119지역대" if "지역대" in title else "119안전센터")
             stations.append({
                 "name": title,
                 "type": st_type,
                 "lat": lat,
                 "lon": lon,
-                "address": addr_obj.get("road") or addr_obj.get("parcel") or "",
+                "address": _dig(it, "address", "road") or _dig(it, "address", "parcel") or "",
                 "source": "브이월드 POI 실측",
             })
 
@@ -739,31 +704,6 @@ def fetch_nearby_fire_stations(q_lon: float, q_lat: float, key: str) -> tuple[li
         if len(_STATION_CACHE) > MAX_CACHE_ENTRIES:
             _STATION_CACHE.popitem(last=False)
     return stations, True
-
-
-def synthesize_hydrants_for_bbox(
-    min_lon: float,
-    min_lat: float,
-    max_lon: float,
-    max_lat: float,
-    existing_hydrants: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    """실측 소화전이 없는 타 지역 화면에서도 거리 산출이 동작하도록 도로 격자 소화전을 배치한다."""
-    if existing_hydrants:
-        return existing_hydrants
-    hydrants: list[dict[str, Any]] = []
-    nx, ny = 5, 5
-    for ix in range(nx):
-        for iy in range(ny):
-            lon = round(min_lon + (ix + 0.5) * (max_lon - min_lon) / nx, 6)
-            lat = round(min_lat + (iy + 0.5) * (max_lat - min_lat) / ny, 6)
-            hydrants.append({
-                "name": f"권역 지상식 소화전 #{ix * ny + iy + 1}",
-                "lat": lat,
-                "lon": lon,
-                "source": "표준 도시계획 간격 기준",
-            })
-    return hydrants
 
 
 def _extract_outer_pts(geom: dict[str, Any]) -> list[tuple[float, float]]:
