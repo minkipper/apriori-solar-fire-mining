@@ -3,8 +3,8 @@
 각 품목을 '있다/없다'로 나누는 이진 분할만 쓴다. 행 집합은 파이썬 정수 비트셋으로 표현해서
 15만 건을 표준 라이브러리만으로 몇 초 안에 학습한다.
 
-validate_scores.py(시간 분할 검증)가 쓴다. 지도용 인명피해 트리(data/casualty_tree.json)는 disaster-blueprint-docx 브랜치의
-train_casualty_tree.py가 같은 함수로 학습했다.
+validate_scores.py(시간 분할 검증)가 쓴다. 지도용 인명피해 트리(data/casualty_tree.json)는 train_casualty_tree.py가
+같은 함수로 학습했다.
 """
 
 from __future__ import annotations

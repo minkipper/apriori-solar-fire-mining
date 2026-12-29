@@ -154,7 +154,8 @@ def same_use_points(
     basket: set[str], rules: list[dict[str, Any]], use_base: dict[str, list[int]], base_rate: float
 ) -> float:
     """지금 지도의 재산피해 규칙 점수(app_lsh.js propertyRules): 전체 향상도가 1.15 이상인 규칙만 쓰고,
-    배수는 같은 용도 건물끼리 센 값을 쓴다. 건수가 적은 칸은 용도 평균 100건을 섞어 튀지 않게 한다."""
+    배수는 같은 용도 건물끼리 센 값을 쓴다. 건수가 적은 칸은 용도 평균 100건을 섞어 튀지 않게 하고,
+    그 용도의 기록이 30건 미만이거나 배수가 1.15보다 낮으면 카드에도 점수에도 쓰지 않는다."""
     matched = [r for r in rules if r["lift_prop"] >= 1.15 and all(it in basket for it in r["items"])]
     use = place_item(basket)
     if use not in use_base:
@@ -163,13 +164,13 @@ def same_use_points(
     lifts = []
     for r in matched:
         n, k = r["by_use"].get(use, (0, 0))
-        lifts.append((k + 100 * use_rate) / (n + 100) / base_rate)
-    top = max(lifts, default=0.0)
-    if top <= 1.0:
+        lift = (k + 100 * use_rate) / (n + 100) / base_rate
+        if n >= 30 and lift >= 1.15:
+            lifts.append(lift)
+    if not lifts:
         return 0.0
-    strong = sum(v >= 1.15 for v in lifts)
-    boost = 6 if strong >= 3 else 3 if strong == 2 else 0
-    return float(max(0, min(60, round(math.log2(top) * PCY_LOG_COEF_LIFT + boost))))
+    boost = 6 if len(lifts) >= 3 else 3 if len(lifts) == 2 else 0
+    return float(max(0, min(60, round(math.log2(max(lifts)) * PCY_LOG_COEF_LIFT + boost))))
 
 
 def struct_points(basket: set[str]) -> float:
@@ -221,9 +222,9 @@ def train_tree(baskets: list[set[str]], labels: list[bool], depth: int) -> tuple
     return tree, vocab
 
 
-def zscale(xs: list[float]) -> list[float]:
-    lo, hi = min(xs), max(xs)
-    return [(x - lo) / (hi - lo) if hi > lo else 0.0 for x in xs]
+def mix(w: float, pcy: list[float], struct: list[float]) -> list[float]:
+    """두 점수를 만점으로 나눠 0-1로 맞춘 뒤 w : 1-w로 섞는다. 시험 자료의 최솟값과 최댓값은 쓰지 않는다."""
+    return [w * p / 60 + (1 - w) * s / 10 for p, s in zip(pcy, struct)]
 
 
 # ───────────────────── 실행 ─────────────────────
@@ -245,9 +246,9 @@ def main() -> None:
     p95_tune = p95_for(TUNE_TRAIN_YEARS)
     tune_rules, _ = derive_bonferroni_rules(tune_train, p95_tune, verbose=False)
     y_tune = [r["prop"] >= p95_tune for r in tune_valid]
-    pcy_tune = zscale([pcy_points(r["basket"], tune_rules, "max_lift", PCY_LOG_COEF_LIFT) for r in tune_valid])
-    st_tune = zscale([struct_points(r["basket"]) for r in tune_valid])
-    tune_curve = {w: roc_auc([w * a + (1 - w) * b for a, b in zip(pcy_tune, st_tune)], y_tune) for w in WEIGHT_GRID}
+    pcy_tune = [pcy_points(r["basket"], tune_rules, "max_lift", PCY_LOG_COEF_LIFT) for r in tune_valid]
+    st_tune = [struct_points(r["basket"]) for r in tune_valid]
+    tune_curve = {w: roc_auc(mix(w, pcy_tune, st_tune), y_tune) for w in WEIGHT_GRID}
     best_w = max(WEIGHT_GRID, key=lambda w: (round(tune_curve[w], 4), w))
     print("      " + " ".join(f"w={w}:{tune_curve[w]:.3f}" for w in WEIGHT_GRID) + f" → 고른 w={best_w}")
 
@@ -276,7 +277,6 @@ def main() -> None:
     struct = [struct_points(r["basket"]) for r in test]
     night = [1.0 if "시간대:심야(00-06)" in r["basket"] else 0.0 for r in test]
     wdelta = [weather_delta(r.get("hum"), r.get("wind"), r["basket"]) for r in test]
-    pcy_scaled, st_scaled = zscale(pcy_lift), zscale(struct)
 
     scores: dict[str, dict[str, Any]] = {}
     for key in ("property", "casualty"):
@@ -301,9 +301,9 @@ def main() -> None:
             ("pcy_target_only", "PCY 점수 (이 피해 종류의 향상도만)", pcy_target),
             ("pcy_plus_weather", "이전 지도 PCY 점수 + 기상 보정", [a + b for a, b in zip(pcy_lift, wdelta)]),
             ("mix_current", f"PCY {int(CURRENT_WEIGHT * 100)} : 구조 {int(round((1 - CURRENT_WEIGHT) * 100))}",
-             [CURRENT_WEIGHT * a + (1 - CURRENT_WEIGHT) * b for a, b in zip(pcy_scaled, st_scaled)]),
+             mix(CURRENT_WEIGHT, pcy_lift, struct)),
             ("mix_tuned", f"PCY {int(best_w * 100)} : 구조 {int(round((1 - best_w) * 100))} (2023으로 고른 비율)",
-             [best_w * a + (1 - best_w) * b for a, b in zip(pcy_scaled, st_scaled)]),
+             mix(best_w, pcy_lift, struct)),
             ("baseline_struct", "단순 기준: 구조 가연성 점수만", struct),
             ("baseline_night", "단순 기준: 심야(00-06) 화재냐", night),
             ("baseline_single_item", "단순 기준: 단일 품목 최고 향상도 (쌍 없이)", single_best),
@@ -382,7 +382,7 @@ def render_markdown(rep: dict[str, Any]) -> str:
         "| --- | " + " | ".join("---" for _ in wt["auc_by_pcy_weight"]) + " |",
         "| AUC | " + " | ".join(f"{v:.3f}" for v in wt["auc_by_pcy_weight"].values()) + " |",
         "",
-        f"고른 비율: PCY {wt['chosen_pcy_weight']}. 둘 다 0-1로 맞춘 뒤 섞었습니다.",
+        f"고른 비율: PCY {wt['chosen_pcy_weight']}. 둘 다 만점(60점, 10점)으로 나눠 0-1로 맞춘 뒤 섞었습니다.",
         "",
         "## 검증하지 못한 것",
         "",

@@ -1198,8 +1198,10 @@ def fuse_and_score_vworld_features(
         })
 
     # 3) LT_C_SPBD에 없지만 LT_C_BLDGINFO에만 있는 주요 건축물(대장 정보 보유 및 35㎡ 이상) 보완
+    # 위에서 옆 건물의 대장과 이어진 건물은 자기 도형이 matched로 표시되지 않으므로, 같은 자리면 다시 넣지 않는다
+    placed = {(round(r["lat"], 6), round(r["lon"], 6)) for r in merged_records}
     for item in bldg_items:
-        if item["matched"]:
+        if item["matched"] or (round(item["lat"], 6), round(item["lon"], 6)) in placed:
             continue
         bp = item["props"]
         if item["area"] >= 35.0 and (item["has_ledger"] or (bp.get("bld_nm") or "").strip()):
@@ -1351,8 +1353,11 @@ def fuse_and_score_vworld_features(
             if hub_rec.get("structure") and not has_real_struct:
                 structure = str(hub_rec["structure"])
                 has_real_struct = True
-            if hub_rec.get("grnd_flr") and int(hub_rec["grnd_flr"]) >= 1 and not (bp.get("grnd_flr") or sp.get("gro_flo_co")):
+            if hub_rec.get("grnd_flr") and int(hub_rec["grnd_flr"]) >= 1 and not has_real_floors:
                 floors = min(120, int(hub_rec["grnd_flr"]))
+                has_real_floors = True
+                if tot_area < footprint_m2:
+                    total_area_m2 = round(footprint_m2 * floors, 1)
             if hub_rec.get("roof"):
                 hub_roof = str(hub_rec["roof"])
                 hub_roof_raw = str(hub_rec.get("roof_raw") or "")
