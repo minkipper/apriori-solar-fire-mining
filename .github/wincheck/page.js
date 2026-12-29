@@ -11,4 +11,6 @@ await p.fill('#search-input','조치원역');await p.click('#btn-search');await 
 await p.screenshot({path:path.join(out,kind+'_card.png')});
 await p.click('[data-view=sim]');await p.waitForTimeout(1500);await p.screenshot({path:path.join(out,kind+'_sim.png')});
 say(kind+' no page errors',!errs.length,errs.join(' | '));say(kind+' no outside requests',!ext.length,ext.join(' '));await c.close()}
+await new Promise(r=>setTimeout(r,9000));
+for(const host of ['localhost','127.0.0.1','localhost','127.0.0.1','localhost','127.0.0.1']){const q=await b.newPage({viewport:{width:1440,height:900}});const t=Date.now();await q.goto(`http://${host}:8040/index_lsh.html`);await q.waitForFunction(()=>performance.getEntriesByType('resource').filter(e=>e.name.includes('/tile')).length>=4);console.log('      first screen',host,Date.now()-t,'ms');await q.close()}
 }catch(e){say('run',false,e.message)}finally{sv&&sv.kill();b&&await b.close()}process.exit(fail?1:0)})()
