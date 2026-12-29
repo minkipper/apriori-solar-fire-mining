@@ -491,7 +491,8 @@ def main(default_path: str = "") -> None:
             input("엔터 키를 누르면 종료합니다...")
         sys.exit(1)
 
-    url = f"http://localhost:{chosen_port}" if args.host in ("127.0.0.1", "0.0.0.0", "localhost") else f"http://{args.host}:{chosen_port}"
+    # 윈도우에서 localhost는 IPv6 주소부터 두드려 보느라 요청마다 늦어지므로 127.0.0.1로 연다
+    url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', 'localhost') else args.host}:{chosen_port}"
     open_url = f"{url}{default_path}"
     print("=" * 68)
     print(f"[실행] 대한민국 건물 화재 위험도 지도 서버: {open_url}")
