@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 254" role="img" aria-label="이 규모에서는 PCY가 단순 집계보다 빠르지 않다" font-family="Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif">
+<rect width="860" height="254" fill="#ffffff"/>
+<text x="24" y="34" font-size="20" font-weight="700" fill="#22303a">이 규모에서는 PCY가 단순 집계보다 빠르지 않다</text>
+<text x="24" y="60" font-size="13" fill="#6b6b6b">건축물 화재 150,893건 · 세 방법의 빈발 쌍 390개는 같음 · 3회 중앙값</text>
+<line x1="300" y1="84" x2="300" y2="234" stroke="#d9d9d9"/>
+<text x="288" y="108" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">단순 집계</text>
+<path d="M300 92h96.1q4 0 4 4v14q0 4 -4 4h-96.1z" fill="#9aa3a8"/>
+<text x="410.1" y="108" font-size="15" font-weight="400" fill="#22303a">0.17초</text>
+<text x="288" y="154" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">A-Priori</text>
+<path d="M300 138h265.1q4 0 4 4v14q0 4 -4 4h-265.1z" fill="#9aa3a8"/>
+<text x="579.1" y="154" font-size="15" font-weight="400" fill="#22303a">0.45초</text>
+<text x="288" y="200" font-size="15" text-anchor="end" font-weight="700" fill="#22303a">PCY</text>
+<path d="M300 184h406.0q4 0 4 4v14q0 4 -4 4h-406.0z" fill="#c4432f"/>
+<text x="720.0" y="200" font-size="15" font-weight="700" fill="#22303a">0.68초</text>
+</svg>

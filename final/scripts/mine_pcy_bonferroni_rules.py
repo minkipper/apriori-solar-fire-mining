@@ -377,6 +377,7 @@ def derive_bonferroni_rules(
         "bonferroni_passed_pool": bonferroni_passed_pool,
         "bonferroni_strict_passed_pool": bonferroni_strict_passed_pool,
         "rejected_pool": rejected_pool,
+        "passed_pool": scored_rules,
     }
     return final_rules, info
 

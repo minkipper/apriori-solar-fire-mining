@@ -661,7 +661,11 @@
       })
       .join("");
     const modelTag = data.model ? `<div class="ai-model-meta">생성 모델: Upstage ${escapeHtml(data.model)} (유사 사례 근거 반영)</div>` : "";
+    const exampleTag = data.example_of
+      ? `<p class="muted-note">저장해 둔 예시예요. ${escapeHtml(data.example_of)}을 두고 Solar가 실제로 쓴 답이고, 점수를 고치기 전 버전이라 지금 지도의 점수와 달라요. 지금 고른 건물의 답은 UPSTAGE_API_KEY가 있어야 나와요.</p>`
+      : "";
     el.icAiResult.innerHTML = `
+      ${exampleTag}
       ${summary ? `<div class="ai-summary">${summary}</div>` : ""}
       <div class="ai-check-list">${itemsHtml}</div>
       ${modelTag}
@@ -754,7 +758,7 @@
       if (token !== state.aiRequestToken) return;
       state.aiChecklistCache.set(cacheKey, data);
       renderAiChecklist(data);
-      el.btnGenAiChecklist.textContent = "다시 생성";
+      el.btnGenAiChecklist.textContent = data.example_of ? "예시 다시 보기" : "다시 생성";
     } catch (err) {
       if (token !== state.aiRequestToken) return;
       el.icAiResult.innerHTML = `<div class="ai-error">체크리스트 생성 실패: ${escapeHtml(err.message)}</div>`;

@@ -40,6 +40,8 @@ SOLAR_HTTP_MESSAGES = {
     429: "Solar 사용량 한도에 걸렸습니다. 조금 뒤에 다시 눌러 주세요.",
 }
 MAX_PROMPT_CHARS = 12_000  # 보통 2천 자 안팎. 잘못된 요청 하나가 Solar 사용량을 크게 쓰지 못하게 한다
+# 키가 없을 때 보여 줄 실제 Solar 답변 1건. "example_of"에 어느 건물의 답변인지 적혀 있다.
+DEMO_CHECKLIST_PATH = BUNDLE_DIR / "data" / "demo_checklist.json"
 DEFAULT_SOLAR_MODELS = ("solar-pro4", "solar-pro3", "solar-pro2")
 
 
@@ -150,6 +152,8 @@ def _checklist_prompt(payload: dict[str, Any]) -> str:
 def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
     """건물 분석 결과를 바탕으로 Upstage Solar 실시간 맞춤 예방 체크리스트를 생성한다."""
     api_key, configured_model = load_upstage_config()
+    if not api_key and DEMO_CHECKLIST_PATH.is_file():
+        return json.loads(DEMO_CHECKLIST_PATH.read_text(encoding="utf-8"))
     if not api_key:
         raise RuntimeError("UPSTAGE_API_KEY가 설정되어 있지 않습니다. (.env 또는 시스템 환경변수 확인)")
     try:

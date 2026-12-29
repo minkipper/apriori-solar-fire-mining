@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 208" role="img" aria-label="검정을 통과한 규칙이 이후 2년에도 더 잘 유지됐다" font-family="Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif">
+<rect width="860" height="208" fill="#ffffff"/>
+<text x="24" y="34" font-size="20" font-weight="700" fill="#22303a">검정을 통과한 규칙이 이후 2년에도 더 잘 유지됐다</text>
+<text x="24" y="60" font-size="13" fill="#6b6b6b">2020-2023년 규칙이 2024-2025년에도 위험 배수 1.15 이상인 비율</text>
+<line x1="300" y1="84" x2="300" y2="188" stroke="#d9d9d9"/>
+<text x="288" y="108" font-size="15" text-anchor="end" font-weight="700" fill="#22303a">본페로니 통과</text>
+<path d="M300 92h406.0q4 0 4 4v14q0 4 -4 4h-406.0z" fill="#c4432f"/>
+<text x="720.0" y="108" font-size="15" font-weight="700" fill="#22303a">97.6% (203/208)</text>
+<text x="288" y="154" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">본페로니 탈락</text>
+<path d="M300 138h342.4q4 0 4 4v14q0 4 -4 4h-342.4z" fill="#9aa3a8"/>
+<text x="656.4" y="154" font-size="15" font-weight="400" fill="#22303a">82.5% (47/57)</text>
+</svg>

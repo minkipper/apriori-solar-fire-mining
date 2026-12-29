@@ -163,11 +163,11 @@ class Security(ServerCase):
                 self.assertEqual(self.ask(f"/{name}")[0], 200, name)
 
     def test_example_key_is_not_a_key(self) -> None:
-        """.env.example을 복사만 한 상태를 키가 있는 것으로 보지 않는다."""
+        """.env.example을 복사만 했으면 Solar를 부르지 않고, 어느 건물의 답인지 적힌 예시를 준다."""
         self.use_key("UPSTAGE_API_KEY", "your_upstage_api_key_here")
         status, _, text = self.ask("/api/ai/checklist", {"building": BUILDING})
-        self.assertEqual(status, 502)
-        self.assertIn("설정되어 있지 않습니다", text)
+        self.assertEqual(status, 200)
+        self.assertIn("조치원역 1동", json.loads(text)["example_of"])
         self.assertEqual(self.calls, [])
 
 
