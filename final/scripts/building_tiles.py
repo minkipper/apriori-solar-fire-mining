@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -32,6 +33,7 @@ MAX_JOBS = 120  # 받은 원본을 들고 있을 요청 수(칸 하나에 3개)
 # 조치원읍 전체: 처음 켰을 때 뒤에서 미리 저장해 두는 범위 (min_lon, min_lat, max_lon, max_lat)
 HOME_AREA = (127.274, 36.580, 127.314, 36.625)
 HOME_DIR = vworld_service.ROOT_DIR / "data" / "map_home"
+TILE_KEYS = {"features", "stations", "digest", "pending", "complete", "with_hub", "saved_at", "code"}
 NO_KEY_MESSAGE = "지금은 저장해 둔 조치원읍만 볼 수 있어요. 다른 동네는 .env에 VWORLD_API_KEY를 넣으면 나와요."
 
 _LOCK = threading.Lock()
@@ -64,9 +66,8 @@ class MissingKeyError(RuntimeError):
 
 
 def has_key() -> bool:
-    """쓸 수 있는 브이월드 키가 있는지. .env.example을 복사만 하고 고치지 않은 값은 없는 것으로 본다."""
-    key = vworld_service.load_vworld_config()[0]
-    return bool(key) and not key.startswith("your_")
+    """쓸 수 있는 브이월드 키가 있는지."""
+    return bool(vworld_service.load_vworld_config()[0])
 
 
 def _cache_dir() -> Path:
@@ -88,11 +89,13 @@ def _tile_file(tile: tuple[int, int]) -> Path:
 
 
 def read_tile_file(path: Path) -> dict[str, Any] | None:
+    """저장한 칸을 읽는다. 없거나 깨졌거나 빠진 값이 있으면 None을 돌려줘 다시 받게 한다."""
     try:
         with gzip.open(path, "rt", encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, EOFError, ValueError):
+            data = json.load(f)
+    except (OSError, EOFError, ValueError, zlib.error):
         return None
+    return data if isinstance(data, dict) and TILE_KEYS <= data.keys() else None
 
 
 def home_tiles() -> list[tuple[int, int]]:
@@ -203,8 +206,8 @@ def _build(tile: tuple[int, int], wait: bool) -> dict[str, Any]:
     if not pending:
         try:
             pois = poi_job.result()
-        except RuntimeError as exc:
-            print(f"[주변 가게를 받지 못함] {exc}", flush=True)
+        except Exception as exc:  # 가게는 덧붙이는 정보라, 못 받아도 건물은 보여 준다
+            print(f"[주변 가게를 받지 못함] {vworld_service.mask_keys(exc)}", flush=True)
             complete = False
     hub_dongs, hub_pending, hub_ok = bldg_hub_service.prefetch_dongs_for_spbd(spbd_raw, wait=wait)
     pending = pending or hub_pending
@@ -322,7 +325,7 @@ def save_home_area() -> None:
             _full_tile(tile)
         except Exception as exc:
             failed += 1
-            print(f"[지도 저장] 한 칸을 받지 못했습니다: {exc}", flush=True)
+            print(f"[지도 저장] 한 칸을 받지 못했습니다: {vworld_service.mask_keys(exc)}", flush=True)
             if failed >= 3:  # 키나 연결에 문제가 있으면 계속 요청하지 않는다
                 return
     print("[지도 저장] 조치원읍 저장을 마쳤습니다. 다음부터는 바로 뜹니다.", flush=True)

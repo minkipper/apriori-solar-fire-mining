@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import gzip
 import json
-import os
 import re
 import sys
 import threading
@@ -22,6 +21,8 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+
+from scripts.vworld_service import load_key, mask_keys
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 IS_FROZEN = getattr(sys, "frozen", False)
@@ -63,18 +64,7 @@ def _get_cache_dir() -> Path:
 
 def load_bldg_hub_key() -> str:
     """시스템 환경변수 또는 외부 .env 파일에서 BLDG_HUB_API_KEY(또는 FIRE_API_KEY)를 읽어온다."""
-    from scripts import vworld_service
-
-    env_vals, _ = vworld_service.read_external_env()
-    key = (
-        os.environ.get("BLDG_HUB_API_KEY")
-        or env_vals.get("BLDG_HUB_API_KEY")
-        or os.environ.get("FIRE_API_KEY")
-        or env_vals.get("FIRE_API_KEY")
-        or ""
-    ).strip()
-    if key.startswith("your_"):  # .env.example을 복사만 하고 고치지 않은 값
-        return ""
+    key = load_key("BLDG_HUB_API_KEY", "FIRE_API_KEY")
     # 포털의 '인코딩' 키(%2B 등이 든 것)를 넣어도 되게 푼다. 요청할 때 다시 인코딩한다
     return urllib.parse.unquote(key) if "%" in key else key
 
@@ -281,7 +271,8 @@ def get_dong_index(sigungu_cd: str, bjdong_cd: str, api_key: str) -> dict[str, A
             try:
                 with gzip.open(cache_file, "rt", encoding="utf-8") as f:
                     records = json.load(f)
-            except Exception:
+                lookup = _build_dong_lookup(records)
+            except Exception:  # 깨진 저장 파일은 버리고 다시 받는다
                 records = None
 
         if records is None:
@@ -296,11 +287,11 @@ def get_dong_index(sigungu_cd: str, bjdong_cd: str, api_key: str) -> dict[str, A
                     except OSError:
                         pass
             except Exception as exc:
-                print(f"[건축물대장을 받지 못함] 법정동 {sigungu_cd}{bjdong_cd}: {exc}", flush=True)
+                print(f"[건축물대장을 받지 못함] 법정동 {sigungu_cd}{bjdong_cd}: {mask_keys(exc)}", flush=True)
                 _DONG_FAILED_AT[key] = time.monotonic()
                 return None
+            lookup = _build_dong_lookup(records)
 
-        lookup = _build_dong_lookup(records)
         with _MEM_LOCK:
             _DONG_MEM_CACHE[key] = lookup
             if len(_DONG_MEM_CACHE) > MAX_MEM_DONGS:
