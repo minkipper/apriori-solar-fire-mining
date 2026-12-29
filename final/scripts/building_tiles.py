@@ -28,6 +28,7 @@ from scripts import bldg_hub_service, vworld_service
 TILE_LON = 0.01
 TILE_LAT = 0.008
 RECHECK_AFTER_SEC = 24 * 3600  # 저장한 지 하루가 지난 칸만 다시 확인한다
+RETRY_AFTER_SEC = 10 * 60  # 가게나 건축물대장을 못 받은 칸은 이만큼 지난 뒤에 다시 받아 본다
 MAX_TILES_IN_MEMORY = 80
 MAX_JOBS = 120  # 받은 원본을 들고 있을 요청 수(칸 하나에 3개)
 # 조치원읍 전체: 처음 켰을 때 뒤에서 미리 저장해 두는 범위 (min_lon, min_lat, max_lon, max_lat)
@@ -43,6 +44,7 @@ _JOBS: OrderedDict[tuple[Any, ...], Future] = OrderedDict()
 _SHAPE_POOL = ThreadPoolExecutor(max_workers=8)
 _EXTRA_POOL = ThreadPoolExecutor(max_workers=2)
 _FULL_LOCKS: dict[tuple[int, int], threading.Lock] = {}
+_FAILED_AT: dict[tuple[int, int], float] = {}  # 일부를 못 받은 칸과 그 시각
 _active_requests = 0
 
 
@@ -246,10 +248,19 @@ def _full_tile(tile: tuple[int, int]) -> dict[str, Any]:
         lock = _FULL_LOCKS.setdefault(tile, threading.Lock())
     with lock:
         data = _load(tile)
-        if data is None or _is_stale(data):
+        if data is None or (_is_stale(data) and not _just_failed(tile)):
             data = _build(tile, wait=True)
             _keep(tile, data)
+            if data["complete"]:
+                _FAILED_AT.pop(tile, None)
+            else:
+                _FAILED_AT[tile] = time.time()
         return data
+
+
+def _just_failed(tile: tuple[int, int]) -> bool:
+    """일부를 받지 못해 방금 다시 받아 본 칸인지. 지도를 움직일 때마다 같은 실패를 되풀이하지 않게 한다."""
+    return time.time() - _FAILED_AT.get(tile, 0.0) < RETRY_AFTER_SEC
 
 
 def _lacks_extras(data: dict[str, Any]) -> bool:
@@ -301,7 +312,7 @@ def get_tile(ix: int, iy: int, full: bool = False, have: str = "") -> dict[str, 
             "stations": data["stations"],
             "digest": data["digest"],
             "pending": data["pending"],
-            "stale": not full and not data["pending"] and _is_stale(data),
+            "stale": not full and not data["pending"] and _is_stale(data) and not _just_failed(tile),
         }
     finally:
         with _LOCK:
@@ -335,14 +346,14 @@ def save_home_area() -> None:
 
 
 def search_saved(query: str, size: int = 8) -> list[dict[str, Any]]:
-    """API 키가 없을 때 쓰는 검색: 저장해 둔 조치원읍 건물의 이름과 주소에서 찾는다."""
-    words = query.split()
+    """API 키가 없을 때 쓰는 검색: 저장해 둔 조치원읍 건물의 이름, 주소, 마을, 쓰임에서 찾는다."""
+    words = query.casefold().split()
     found: list[tuple[bool, dict[str, Any]]] = []
     seen: set[tuple[str, str]] = set()
     for tile in home_tiles():
         for feat in (_load(tile) or {}).get("features", []):
             p = feat["properties"]
-            text = f"{p['name']} {p['address']}"
+            text = f"{p['name']} {p['address']} {p['subdistrict']} {p['usage']}".casefold()
             if (p["name"], p["address"]) in seen or not all(w in text for w in words):
                 continue
             seen.add((p["name"], p["address"]))

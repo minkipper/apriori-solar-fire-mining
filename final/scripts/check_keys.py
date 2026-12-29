@@ -44,7 +44,7 @@ def main() -> int:
         for feat in features:
             sn = str((feat.get("properties") or {}).get("bd_mgt_sn") or "")
             if len(sn) >= 19 and sn[:10].isdigit():
-                dongs.add((hub.OLD_SIGUNGU_REMAP.get(sn[:5], sn[:5]), sn[5:10]))
+                dongs.add(hub.dong_of(sn))
         return f"{len(features)}채"
 
     def stations() -> str:

@@ -306,6 +306,7 @@
       "bands": 20,
       "rows": 2,
       "recall_at_10": 1.0,
+      "recall_at_10_no_ties": 1.0,
       "compared_share": 0.3988,
       "ms_per_query": 5.39,
       "exact_ms_per_query": 11.8
@@ -314,6 +315,7 @@
       "bands": 10,
       "rows": 4,
       "recall_at_10": 0.9845,
+      "recall_at_10_no_ties": 0.967,
       "compared_share": 0.0236,
       "ms_per_query": 0.55,
       "exact_ms_per_query": 11.8
@@ -322,6 +324,7 @@
       "bands": 8,
       "rows": 5,
       "recall_at_10": 0.9445,
+      "recall_at_10_no_ties": 0.9035,
       "compared_share": 0.0087,
       "ms_per_query": 0.21,
       "exact_ms_per_query": 11.8
@@ -330,6 +333,7 @@
       "bands": 5,
       "rows": 8,
       "recall_at_10": 0.6135,
+      "recall_at_10_no_ties": 0.549,
       "compared_share": 0.0016,
       "ms_per_query": 0.05,
       "exact_ms_per_query": 11.8

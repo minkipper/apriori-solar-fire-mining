@@ -135,7 +135,8 @@ def lsh_sweep(n_queries: int = 200, top: int = 10) -> list[dict]:
         return inter / (len(a) + len(b) - inter)
 
     t = time.perf_counter()
-    exact = {q: sorted((jaccard(sets[q], s) for i, s in enumerate(sets) if i != q), reverse=True)[top - 1] for q in queries}
+    # 전부 비교해서 얻은 정답: 비슷한 순서로 10개(동점이면 번호가 앞선 것)
+    exact = {q: sorted((-jaccard(sets[q], s), i) for i, s in enumerate(sets) if i != q)[:top] for q in queries}
     exact_ms = (time.perf_counter() - t) / n_queries * 1000
     out = []
     for rows in (2, 4, 5, 8):
@@ -144,15 +145,17 @@ def lsh_sweep(n_queries: int = 200, top: int = 10) -> list[dict]:
         for i, sig in enumerate(sigs):
             for b in range(bands):
                 buckets[b][sig[b * rows : (b + 1) * rows]].append(i)
-        found, cands = [], []
+        found, strict, cands = [], [], []
         t = time.perf_counter()
         for q in queries:
             c = {i for b in range(bands) for i in buckets[b].get(sigs[q][b * rows : (b + 1) * rows], ())} - {q}
             cands.append(len(c))
             # 10번째로 비슷한 화재만큼 비슷한 것을 몇 개나 찾았나 (동점이 많아 순위 대신 유사도로 센다)
-            found.append(min(top, sum(1 for i in c if jaccard(sets[q], sets[i]) >= exact[q] - 1e-12)) / top)
+            found.append(min(top, sum(1 for i in c if jaccard(sets[q], sets[i]) >= -exact[q][-1][0] - 1e-12)) / top)
+            strict.append(sum(1 for _, i in exact[q] if i in c) / top)  # 동점이어도 정답 10개로 정한 것만 센다
         out.append({
             "bands": bands, "rows": rows, "recall_at_10": round(statistics.mean(found), 4),
+            "recall_at_10_no_ties": round(statistics.mean(strict), 4),
             "compared_share": round(statistics.mean(cands) / len(sets), 4),
             "ms_per_query": round((time.perf_counter() - t) / n_queries * 1000, 2), "exact_ms_per_query": round(exact_ms, 1),
         })

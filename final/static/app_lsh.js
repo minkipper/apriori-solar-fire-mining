@@ -86,7 +86,7 @@
     envPanel: document.getElementById("env-panel"),
     sliderHumidity: document.getElementById("slider-humidity"),
     valHumidity: document.getElementById("val-humidity"),
-    btnOpenPcyModal: document.getElementById("btn-open-pcy-modal"),
+    btnOpenReport: document.getElementById("btn-open-report"),
     modeSeg: document.getElementById("mode-seg"),
     btnToggleStations: document.getElementById("btn-toggle-stations"),
     zoomHint: document.getElementById("zoom-hint"),
@@ -112,9 +112,6 @@
     btnGenAiChecklist: document.getElementById("btn-gen-ai-checklist"),
     icAiResult: document.getElementById("ic-ai-result"),
     icList: document.getElementById("ic-list"),
-    pcyModal: document.getElementById("pcy-modal"),
-    pcyModalBody: document.getElementById("pcy-modal-body"),
-    btnClosePcyModal: document.getElementById("btn-close-pcy-modal"),
   };
 
   const canvasRenderer = L.canvas({ padding: 0.5 });
@@ -253,7 +250,8 @@
   }
 
   // 재산피해 규칙은 같은 용도 건물끼리 센 배수로 바꿔 쓴다. 전체 건물로 세면 공장 화재에 끌려 집의 배수가 부풀려진다.
-  // 건수가 적은 칸은 용도 평균 100건을 섞는다. validate_scores.py same_use_points()와 같은 식.
+  // 건수가 적은 칸은 용도 평균 100건을 섞고, 그 용도의 기록이 30건 미만이거나 배수가 1.15보다 낮으면 쓰지 않는다.
+  // 점수와 카드가 모두 이 목록만 쓴다. validate_scores.py same_use_points()와 같은 식.
   function useBase(props) {
     const use = getStaticBasket(props).find((it) => it.startsWith("장소중:"));
     const cell = state.pcyData?.metadata?.use_base?.[use];
@@ -277,6 +275,7 @@
         const [n, k] = r.by_use?.[base.use] || [0, 0];
         return { ...r, useLift: (k + (100 * base.k) / base.n) / (n + 100) / all, rawLift: n ? k / n / all : 0, useN: n, useK: k };
       })
+      .filter((r) => r.useN >= 30 && r.useLift >= 1.15)
       .sort((a, b) => b.useLift - a.useLift || b.useN - a.useN);
   }
 
@@ -286,18 +285,21 @@
   function getDisplayRulesForMode(matchedRules, mode, props) {
     if (!matchedRules || matchedRules.length === 0) return [];
     if (mode === "casualty") {
+      // 규칙 가운데는 재산피해로만 검정을 통과한 것이 있어, 인명피해로도 통과했는지 다시 본다
+      const alpha = state.pcyData?.metadata?.bonferroni?.bonferroni_alpha ?? 1;
       return matchedRules
-        .filter((r) => r.primary_target === "인명피해" || ruleLiftFor(r, "casualty") >= 1.15)
+        .filter((r) => ruleLiftFor(r, "casualty") >= 1.15 && Number(r.p_cas ?? 0) < alpha)
         .sort(
           (a, b) =>
             ruleLiftFor(b, "casualty") - ruleLiftFor(a, "casualty") ||
             (b.count_cas || 0) - (a.count_cas || 0)
         );
     }
-    return propertyRules(props, matchedRules).filter((r) => r.useLift >= 1.15 && r.useN >= 30);
+    return propertyRules(props, matchedRules);
   }
 
-  // 사용자가 답한 건물 정보. 이 창의 메모리에만 두고 서버나 AI로 보내지 않는다.
+  // 사용자가 답한 건물 정보. 이 창의 메모리에만 둔다. 고친 구조, 층수, 쓰임은 비슷한 화재를 찾을 때 우리 서버의 검색에만 쓰고,
+  // 저장하거나 AI로 보내지 않는다.
   const answers = new Map();
   const WALLS = {
     콘크리트: { structure: "철근콘크리트조", wall: "철근콘크리트조", roof: "슬라브가", score: 1 },
@@ -367,6 +369,7 @@
     }
     if (a.use) {
       p.usage = USES[a.use][0];
+      if (p.has_real_name === false) p.name = String(p.name || "").replace(/ \([^)]*\)$/, ""); // '봉신길 7 (단독주택)'처럼 붙인 옛 쓰임
       p.has_real_usage = true;
       swap("장소대", USES[a.use][1]);
       swap("장소중", USES[a.use][2]);
@@ -423,10 +426,9 @@
     const matchedRules = matchBuildingPcy(props);
     const lifts = propertyRules(props, matchedRules).map((r) => r.useLift);
     const maxLift = lifts[0] || 1.0;
-    const strong = lifts.filter((v) => v >= 1.15).length;
     let pcyBonus = 0;
     if (maxLift > 1.0) {
-      const secondaryBoost = strong >= 3 ? 6 : strong === 2 ? 3 : 0;
+      const secondaryBoost = lifts.length >= 3 ? 6 : lifts.length === 2 ? 3 : 0;
       pcyBonus = clamp(Math.round(Math.log2(maxLift) * PCY_LOG_COEF + secondaryBoost), 0, 60);
     }
 
@@ -530,16 +532,6 @@
     };
   }
 
-  function formatPDisplay(rule) {
-    if (rule.p_display) return rule.p_display;
-    if (typeof rule.p_value === "number") {
-      if (rule.p_value === 0) return "< 1e-16";
-      if (rule.p_value < 0.0001) return rule.p_value.toExponential(2);
-      return rule.p_value.toFixed(4);
-    }
-    return "-";
-  }
-
   // 지도 아래 안내: 불러오는 중, 오류, 확대 안내. 빈 문자열이면 숨긴다
   function setHint(msg) {
     el.zoomHint.textContent = msg;
@@ -547,7 +539,7 @@
   }
 
   function getLshCacheKey(p) {
-    return `${p.id}#${p.roof_type || ""}#${p.usage || ""}#${p.name || ""}#${p.address || ""}#${state.timeItem}#${state.seasonItem}#${getHumidityBasketItem()}#${cardMode(p)}`;
+    return `${p.id}#${getStaticBasket(p).join("|")}#${p.name || ""}#${p.address || ""}#${state.timeItem}#${state.seasonItem}#${getHumidityBasketItem()}#${cardMode(p)}`;
   }
 
   function getAiCacheKey(p) {
@@ -605,20 +597,10 @@
     el.icLshBox.innerHTML = `${regBanner}${regCasesHtml}${natCasesHtml}`;
   }
 
-  async function fetchSimilarFireCases(p) {
-    if (!el.icLshBox) return;
+  async function findSimilarFires(p) {
     const cacheKey = getLshCacheKey(p);
-    if (state.lshCache.has(cacheKey)) {
-      renderLshCasesResult(state.lshCache.get(cacheKey));
-      return;
-    }
-
-    const token = ++state.lshRequestToken;
-    el.icLshBox.innerHTML =
-      '<div class="ai-loading">소방청 6개년 건축물 화재 데이터에서 해당 지역 이력과 유사 사례를 검색 중...</div>';
-
-    try {
-      const data = await postJson("/api/fires/similar", {
+    if (!state.lshCache.has(cacheKey)) {
+      state.lshCache.set(cacheKey, await postJson("/api/fires/similar", {
         static_basket: getStaticBasket(p),
         env_items: [state.timeItem, state.seasonItem, getHumidityBasketItem()],
         address: p.address || "",
@@ -629,9 +611,26 @@
         fire_poi_types: p.fire_poi_types || [],
         top_k: 3,
         prefer_casualty: cardMode(p) === "casualty",
-      });
+      }));
+    }
+    return state.lshCache.get(cacheKey);
+  }
+
+  async function fetchSimilarFireCases(p) {
+    if (!el.icLshBox) return;
+    const token = ++state.lshRequestToken;
+    const cacheKey = getLshCacheKey(p);
+    if (state.lshCache.has(cacheKey)) {
+      renderLshCasesResult(state.lshCache.get(cacheKey));
+      return;
+    }
+
+    el.icLshBox.innerHTML =
+      '<div class="ai-loading">소방청 6개년 건축물 화재 데이터에서 해당 지역 이력과 유사 사례를 검색 중...</div>';
+
+    try {
+      const data = await findSimilarFires(p);
       if (token !== state.lshRequestToken) return;
-      state.lshCache.set(cacheKey, data);
       renderLshCasesResult(data);
     } catch (err) {
       if (token !== state.lshRequestToken) return;
@@ -673,6 +672,7 @@
     if (!el.icAiResult || !el.btnGenAiChecklist) return;
     const key = getAiCacheKey(p);
     el.btnGenAiChecklist.disabled = false;
+    document.getElementById("ic-ai-note").classList.toggle("hidden", !QUESTIONS.some(([k]) => answers.get(p.id)?.[k]));
     if (state.aiChecklistCache.has(key)) {
       el.btnGenAiChecklist.textContent = "다시 생성";
       renderAiChecklist(state.aiChecklistCache.get(key));
@@ -689,7 +689,6 @@
     const ev = evaluateBuilding(p, true);
     const cas = cardMode(p) === "casualty" ? predictCasualty(p, true) : null;
     const cacheKey = getAiCacheKey(p);
-    const lshKey = getLshCacheKey(p);
     const token = ++state.aiRequestToken;
 
     el.btnGenAiChecklist.disabled = true;
@@ -697,11 +696,7 @@
     el.icAiResult.innerHTML =
       '<div class="ai-loading">Solar AI가 건물 속성, 본페로니 검증 규칙, 실제 지역·LSH 유사 화재 사례를 종합해 맞춤 체크리스트를 작성 중입니다...</div>';
 
-    let lshData = state.lshCache.get(lshKey);
-    if (!lshData) {
-      await fetchSimilarFireCases(p);
-      lshData = state.lshCache.get(lshKey);
-    }
+    const lshData = await findSimilarFires(p).catch(() => null); // 사례를 못 찾아도 점검표는 만든다
     const combinedCases = [
       ...((lshData?.regional?.cases || []).slice(0, 2)),
       ...((lshData?.lsh_similar_cases || []).slice(0, 2)),
@@ -747,7 +742,7 @@
       matched_rules: getDisplayRulesForMode(ev.matchedRules, cardMode(p), p).slice(0, 3).map((r) => ({
         items: r.items,
         primary_target: cardMode(p) === "casualty" ? "인명피해" : "대형 재산피해",
-        max_lift: r.rawLift ? Number(r.rawLift.toFixed(2)) : ruleLiftFor(r, "casualty"),
+        max_lift: Number((r.rawLift ?? ruleLiftFor(r, "casualty")).toFixed(2)),
         top_cause: r.top_cause,
         top_spread: r.top_spread,
       })),
@@ -837,7 +832,7 @@
     // 다섯 칸 가운데 어디인지: 왼쪽이 낮음, 오른쪽이 높음
     const step = RISK_COLORS.indexOf(gradeColor);
     el.icScale.innerHTML = RISK_COLORS.map((c, i) => `<i class="${i === step ? "on" : ""}" style="background:${c}"></i>`).reverse().join("");
-    el.icName.textContent = p.name || "건물";
+    el.icName.textContent = answered(p).name || "건물";
     el.icAddr.textContent = p.address || "-";
     renderAnswer(answered(p), matchedRules, casForCard, casMode);
     renderNear(feature);
@@ -869,12 +864,12 @@
       ? displayRules
           .map(
             (r) =>
-              `<li>${r.items.map((it) => escapeHtml(plainItem(it))).join(" + ")}<strong>${(r.rawLift || ruleLiftFor(r, "casualty")).toFixed(1)}배</strong></li>`
+              `<li>${r.items.map((it) => escapeHtml(plainItem(it))).join(" + ")}<strong>${(r.rawLift ?? ruleLiftFor(r, "casualty")).toFixed(1)}배</strong></li>`
           )
           .join("")
       : '<li class="muted-note">걸린 조건이 없습니다.</li>';
 
-    fetchSimilarFireCases(p);
+    fetchSimilarFireCases(answered(p));
     syncAiChecklistPanel(p);
 
     // 건축물대장·브이월드에 값이 없어 용도·층수·지역으로 정한 값은 '추정'으로 표시한다
@@ -1205,9 +1200,9 @@
   function simNodes(lat0) {
     return [...state.layerById.values()].map(({ feature }) => {
       if (!nodeCache.has(feature)) {
-        const ring = ringMeters(feature, lat0);
-        const xs = ring.map((q) => q[0]), ys = ring.map((q) => q[1]);
-        nodeCache.set(feature, { feature, p: answered(feature.properties), ring, side: Math.sqrt(ringArea(ring)), box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
+        const rings = ringsMeters(feature, lat0);
+        const side = Math.sqrt(rings.reduce((sum, ring) => sum + ringArea(ring), 0));
+        nodeCache.set(feature, { feature, p: answered(feature.properties), rings, side, box: boxOf(rings) });
       }
       return nodeCache.get(feature);
     });
@@ -1234,9 +1229,9 @@
       seen.set(from, now);
       for (const to of new Set(cellsOf(from.box, 10).flatMap((k) => cells.get(k) || []))) {
         if (seen.has(to)) continue;
-        const a = from.box, b = to.box, reach = reachOf(from.p, to.p);
-        if (a[0] - b[2] > reach || b[0] - a[2] > reach || a[1] - b[3] > reach || b[1] - a[3] > reach) continue;
-        const gap = ringGap(from.ring, to.ring);
+        const reach = reachOf(from.p, to.p);
+        if (boxGap(from.box, to.box) > reach) continue;
+        const gap = wallGap(from, to);
         if (gap.d > reach) continue;
         const at = now.at + hopMinutes(from, to, gap.d);
         if (at <= limit && at < (waiting.get(to)?.at ?? Infinity)) waiting.set(to, { at, from, gap, reach });
@@ -1250,8 +1245,9 @@
     const me = nodes.find((n) => n.feature.properties.id === feature.properties.id);
     let best = null;
     nodes.forEach((n) => {
-      if (n === me || Math.abs(n.box[0] - me.box[0]) > 150 || Math.abs(n.box[1] - me.box[1]) > 150) return;
-      const { d } = ringGap(me.ring, n.ring);
+      if (n === me || boxGap(me.box, n.box) > (best ? best.d : 150)) return;
+      const { d } = wallGap(me, n);
+      if (d > 150) return;
       if (!best || d < best.d) best = { d, feature: n.feature };
     });
     return best?.feature;
@@ -1325,7 +1321,12 @@
       sim.partial = !(await loadAround(from));
       if (state.sim !== sim) return; // 기다리는 사이에 다른 곳을 눌렀다
     }
-    const seen = spreadFrom(from.properties.id, simNodes(lat0), range);
+    const nodes = simNodes(lat0);
+    if (![mine, from].every((f) => nodes.some((n) => n.feature.properties.id === f.properties.id))) {
+      askMine("멀리 옮겨 가서 보던 건물이 지도에서 빠졌어요. 다시 골라 주세요.");
+      return;
+    }
+    const seen = spreadFrom(from.properties.id, nodes, range);
     const me = [...seen.keys()].find((n) => n.feature.properties.id === mine.properties.id);
     renderSimResult(seen, me);
     if (first || (wasLong && !isLong())) frameSim(false);
@@ -1448,14 +1449,14 @@
     const onPath = new Set(me ? [...simPath(seen, me).map((v) => v.node), [...seen.keys()][0]] : []);
     const items = [...seen].map(([n, v], seed) => ({
       n, seed, at: v.at, from: v.from,
-      ring: n.ring, center: [(n.box[0] + n.box[2]) / 2, (n.box[1] + n.box[3]) / 2],
+      rings: n.rings, center: [(n.box[0] + n.box[2]) / 2, (n.box[1] + n.box[3]) / 2],
       gap: v.gap && [v.gap.p, v.gap.q],
       path: onPath.has(n),
       risky: onPath.has(n) && /^(위험|경고)/.test(evaluateBuilding(n.p).dynamicGrade),
     }));
     const byNode = new Map(items.map((it) => [it.n, it]));
     const mineItem = me && byNode.get(me);
-    const mineRing = ringMeters(mine, mine.properties.centroid_lat);
+    const mineRings = ringsMeters(mine, mine.properties.centroid_lat);
 
     // 확대 배율이 바뀔 때만 화면 좌표를 다시 계산한다
     let zoomKey = "";
@@ -1466,19 +1467,23 @@
       if (key === zoomKey) return;
       zoomKey = key;
       items.forEach((it) => {
-        it.pts = it.ring.map(px);
+        it.shapes = it.rings.map((ring) => ring.map(px));
+        it.pts = it.shapes.flat();
         it.c = px(it.center);
         it.g = it.gap && it.gap.map(px);
         const ys = it.pts.map((q) => q[1]), xs = it.pts.map((q) => q[0]);
         it.r = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
       });
-      minePx = mineRing.map(px);
+      minePx = mineRings.map((ring) => ring.map(px));
     };
 
-    const trace = (ctx, pts) => {
+    const addShapes = (path, shapes) => shapes.forEach((pts) => {
+      pts.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
+      path.closePath();
+    });
+    const trace = (ctx, shapes) => {
       ctx.beginPath();
-      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.closePath();
+      addShapes(ctx, shapes);
     };
     const pointOn = (line, t) => {
       const lens = line.slice(1).map((q, i) => Math.hypot(q[0] - line[i][0], q[1] - line[i][1]));
@@ -1586,9 +1591,7 @@
       lit.slice(0, old).forEach((it) => {
         const color = simColor(it.at);
         if (!byColor.has(color)) byColor.set(color, new Path2D());
-        const path = byColor.get(color);
-        it.pts.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
-        path.closePath();
+        addShapes(byColor.get(color), it.shapes);
       });
       ctx.lineWidth = map.getZoom() < 18 ? 0.5 : 1;
       ctx.strokeStyle = "#7c3a2e";
@@ -1603,7 +1606,7 @@
         const age = (t - it.at) / pace;
         const grow = clamp(age / 2.5, 0, 1);
         ctx.fillStyle = mixColor("#ffd06b", simColor(it.at), clamp(age / 5, 0, 1));
-        trace(ctx, it.pts);
+        trace(ctx, it.shapes);
         if (grow < 1) {
           ctx.save();
           ctx.clip();
@@ -1612,7 +1615,7 @@
           ctx.arc(x, y, it.r * grow, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
-          trace(ctx, it.pts);
+          trace(ctx, it.shapes);
         } else ctx.fill();
         ctx.stroke();
         glow(ctx, it.c[0], it.c[1], it.r * 0.9, 0.45 * (1 - age / 9));
@@ -1746,7 +1749,9 @@
     if (path.length) {
       head = `${aboutText(mineAt)} 뒤 내 건물에 닿을 수 있어요`;
       body = path.length === 1
-        ? `두 건물 사이가 <strong>${path[0].gap.d.toFixed(1)}m</strong>예요. 기준 거리 ${path[0].reach}m보다 가까워요.`
+        ? path[0].gap.d < 0.05
+          ? "두 건물이 <strong>붙어 있어요</strong>."
+          : `두 건물 사이가 <strong>${path[0].gap.d.toFixed(1)}m</strong>예요. 기준 거리 ${path[0].reach}m보다 가까워요.`
         : path.length > 6
           ? `건물 <strong>${path.length - 1}동</strong>을 거쳐요. 사이 간격이 모두 기준 거리보다 가까워요.`
           : `건물 ${path.length - 1}동을 거쳐요. 사이 간격은 ${path.map((v) => `<strong>${v.gap.d.toFixed(1)}m</strong>`).join(", ")}이고, 모두 기준 거리보다 가까워요.`;
@@ -1765,7 +1770,7 @@
     const lastAt = times.at(-1);
     if (lastAt < range * 0.85) items.push(`<strong>${aboutText(lastAt)}</strong> 뒤부터는 더 이어지지 않아요. 둘레의 건물이 기준 거리보다 멀리 떨어져 있어요.`);
     if (isLong()) {
-      // 소방청 2020~25 건물 화재 148,335건의 신고부터 완전 진화까지 (design/꺼지기까지_걸린시간_확인.py)
+      // 소방청 2020~25 건물 화재 148,335건의 신고부터 완전 진화까지 (scripts/check_burn_time.py)
       items.push("실제 건물 화재 148,335건은 절반이 <strong>17분</strong>, 97%가 <strong>3시간</strong> 안에 완전히 꺼졌어요. 12시간은 아무도 끄지 않는다면 어디까지 번지는지 보는 거예요.");
       if (state.sim.partial) items.push("둘레 건물을 다 불러오지 못해서 실제보다 좁게 나올 수 있어요.");
     }
@@ -1806,11 +1811,44 @@
   const NEAR_M = 5;
   const nearGroup = L.layerGroup().addTo(map);
 
-  function ringMeters(feature, lat0) {
+  // 건물의 바깥 테두리들. 여러 덩어리로 된 건물도 모두 담는다. 단위는 m
+  function ringsMeters(feature, lat0) {
     const g = feature.geometry;
-    const ring = g.type === "MultiPolygon" ? g.coordinates[0][0] : g.coordinates[0];
     const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
-    return ring.map(([lon, lat]) => [lon * kx, lat * 110968]);
+    return (g.type === "MultiPolygon" ? g.coordinates : [g.coordinates]).map(([ring]) => ring.map(([lon, lat]) => [lon * kx, lat * 110968]));
+  }
+
+  function boxOf(rings) {
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    rings.forEach((ring) => ring.forEach(([x, y]) => {
+      box[0] = Math.min(box[0], x);
+      box[1] = Math.min(box[1], y);
+      box[2] = Math.max(box[2], x);
+      box[3] = Math.max(box[3], y);
+    }));
+    return box;
+  }
+
+  // 두 네모 사이의 거리. 실제 벽 사이 거리는 이보다 짧을 수 없어서, 먼 건물을 빨리 거르는 데 쓴다
+  const boxGap = (a, b) => Math.hypot(Math.max(0, a[0] - b[2], b[0] - a[2]), Math.max(0, a[1] - b[3], b[1] - a[3]));
+
+  function inRing([x, y], ring) {
+    let hit = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+      const [x0, y0] = ring[j], [x1, y1] = ring[i];
+      if (y1 > y !== y0 > y && x < ((x0 - x1) * (y - y1)) / (y0 - y1) + x1) hit = !hit;
+    }
+    return hit;
+  }
+
+  function edgesCross(a, b) {
+    const turn = (o, p, q) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+    for (let i = 1; i < a.length; i += 1) {
+      for (let j = 1; j < b.length; j += 1) {
+        if (turn(a[i - 1], a[i], b[j - 1]) * turn(a[i - 1], a[i], b[j]) < 0 && turn(b[j - 1], b[j], a[i - 1]) * turn(b[j - 1], b[j], a[i]) < 0) return true;
+      }
+    }
+    return false;
   }
 
   function ringGap(a, b) {
@@ -1832,17 +1870,37 @@
     return best;
   }
 
+  // 두 건물의 벽 사이 거리. 겹치거나 안에 들어 있는 도형은 0m로 본다
+  function wallGap(a, b) {
+    const touching = boxGap(a.box, b.box) === 0;
+    let best = { d: Infinity };
+    for (const ra of a.rings) {
+      for (const rb of b.rings) {
+        const gap = ringGap(ra, rb);
+        if (touching && gap.d > 0 && (inRing(ra[0], rb) || inRing(rb[0], ra) || edgesCross(ra, rb))) gap.d = 0;
+        if (gap.d < best.d) best = gap;
+      }
+    }
+    return best;
+  }
+
+  const gapText = (d) => (d < 0.05 ? "붙음" : `${d.toFixed(1)}m`);
+
   function findNear(feature) {
-    const lat0 = map.getCenter().lat;
+    const lat0 = feature.properties.centroid_lat;
     const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
-    const me = ringMeters(feature, lat0);
+    const shapeOf = (f) => {
+      const rings = ringsMeters(f, lat0);
+      return { rings, box: boxOf(rings) };
+    };
+    const me = shapeOf(feature);
     const out = [];
     state.layerById.forEach((layer) => {
       const f = layer.feature;
       if (f.properties.id === feature.properties.id) return;
-      const ring = ringMeters(f, lat0);
-      if (Math.hypot(ring[0][0] - me[0][0], ring[0][1] - me[0][1]) > 150) return;
-      const gap = ringGap(me, ring);
+      const other = shapeOf(f);
+      if (boxGap(me.box, other.box) > NEAR_M) return;
+      const gap = wallGap(me, other);
       if (gap.d <= NEAR_M) {
         out.push({ layer, d: gap.d, line: [gap.p, gap.q].map(([x, y]) => [y / 110968, x / kx]), ev: evaluateBuilding(f.properties) });
       }
@@ -1856,7 +1914,7 @@
     near.forEach((n) => {
       L.polygon(n.layer.getLatLngs(), { color: "#0f172a", weight: 2, dashArray: "4 3", fill: false, interactive: false }).addTo(nearGroup);
       const mid = [(n.line[0][0] + n.line[1][0]) / 2, (n.line[0][1] + n.line[1][1]) / 2];
-      L.marker(mid, { interactive: false, icon: L.divIcon({ className: "near-tag", html: `${n.d.toFixed(1)}m`, iconSize: null }) }).addTo(nearGroup);
+      L.marker(mid, { interactive: false, icon: L.divIcon({ className: "near-tag", html: gapText(n.d), iconSize: null }) }).addTo(nearGroup);
     });
     const risky = near.filter((n) => /^(위험|경고)/.test(n.ev.dynamicGrade));
     const box = document.getElementById("ic-near");
@@ -1866,7 +1924,8 @@
       box.innerHTML = `${NEAR_M}m 안에 건물 ${near.length}동. 불이 크게 번지기 쉬운 건물은 없어요.`;
     } else {
       const q = risky[0].layer.feature.properties;
-      box.innerHTML = `<strong>${risky[0].d.toFixed(1)}m 옆에 불이 크게 번지기 쉬운 건물</strong>이 있어요.` +
+      const where = risky[0].d < 0.05 ? "바로 붙은 곳에" : `${risky[0].d.toFixed(1)}m 옆에`;
+      box.innerHTML = `<strong>${where} 불이 크게 번지기 쉬운 건물</strong>이 있어요.` +
         `<small>${escapeHtml(q.structure)} ${escapeHtml(q.usage)} · ${NEAR_M}m 안에 건물 ${near.length}동</small>`;
     }
   }
@@ -1902,13 +1961,8 @@
     const pt = state.searchedPoint;
     if (!pt) return;
     pinGroup.clearLayers();
-    const inside = (ring) =>
-      ring.reduce((hit, [x, y], i) => {
-        const [x0, y0] = ring[(i + ring.length - 1) % ring.length];
-        return y > pt.lat !== y0 > pt.lat && pt.lon < ((x0 - x) * (pt.lat - y)) / (y0 - y) + x ? !hit : hit;
-      }, false);
     const found = [...state.layerById.values()].find(({ feature: { geometry: g } }) =>
-      (g.type === "MultiPolygon" ? g.coordinates : [g.coordinates]).some((poly) => inside(poly[0]))
+      (g.type === "MultiPolygon" ? g.coordinates : [g.coordinates]).some((poly) => inRing([pt.lon, pt.lat], poly[0]))
     );
     if (found) {
       state.searchedPoint = null;
@@ -2047,56 +2101,6 @@
     }
   }
 
-  function renderPcyReportModal() {
-    if (!state.pcyData) {
-      el.pcyModalBody.innerHTML = "<p class='muted-note'>PCY + 본페로니 규칙 데이터를 불러오지 못했습니다.</p>";
-      return;
-    }
-    const meta = state.pcyData.metadata;
-    const bench = meta.benchmark || {};
-    const pc = bench.pcy || {};
-    const bonf = meta.bonferroni || {};
-    const topRules = (state.pcyData.rules || []).slice(0, 8);
-
-    const rowsHtml = topRules
-      .map(
-        (r, i) => `
-        <tr>
-          <td>${i + 1}</td>
-          <td>${r.items.join(" + ")}</td>
-          <td><strong>${ruleLift(r).toFixed(2)}</strong> (${r.primary_target})</td>
-          <td><code>p ${formatPDisplay(r)}</code></td>
-          <td>${r.top_cause}</td>
-        </tr>
-      `
-      )
-      .join("");
-
-    el.pcyModalBody.innerHTML = `
-      <div class="bench-grid">
-        <div class="bench-kpi"><span>6개년 건축물 화재 인덱싱</span><strong>148,338건</strong></div>
-        <div class="bench-kpi"><span>본페로니 검증 규칙 (p &lt; 0.000117)</span><strong>${meta.rule_count}개</strong></div>
-        <div class="bench-kpi"><span>MinHash 서명 · LSH 구성</span><strong>40 해시 (b=10, r=4)</strong></div>
-        <div class="bench-kpi"><span>평균 LSH 후보 탐색 절감률</span><strong>약 95-99% 절감</strong></div>
-      </div>
-
-      <div class="discard-box">
-        <strong>MMDS 3단계 결합 파이프라인 ( PCY → 본페로니 → MinHash &amp; LSH):</strong><br/>
-        1) <code>PCY (k=2)</code> 해시 버킷(${(pc.n_buckets || 32771).toLocaleString()}개)과 비트맵으로 빈발 후보 쌍 압축<br/>
-        2) <code>본페로니 보정</code>(단측 Fisher 정확검정, <code>p &lt; 0.05 / ${bonf.m_candidates || 426}</code>)으로 가짜·소표본 규칙 14개 제거 → 검증된 <strong>${meta.rule_count}개</strong> 규칙만 채택<br/>
-        3) 채택된 본페로니 규칙을 특징 토큰으로 확장한 뒤 <strong>40-해시 MinHash 서명 + 10-밴드 LSH</strong>로 148,338건 과거 화재 중 가장 유사한 실제 사례와 해당 시군구·관할센터 이력을 실시간 조회하고 <strong>Upstage Solar AI</strong> 브리핑의 근거로 결합합니다.
-      </div>
-
-      <h3>주요 본페로니 검증 통과 k=2 복합 화재 위험 쌍 (상위 8개)</h3>
-      <table class="bench-table">
-        <thead>
-          <tr><th>#</th><th>k=2 조건 쌍</th><th>향상도(Lift)</th><th>유의확률(p-value)</th><th>주요 발화요인</th></tr>
-        </thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-    `;
-  }
-
   function getTimeShortLabel(item) {
     if (item.includes("심야")) return "심야";
     if (item.includes("야간")) return "야간";
@@ -2198,7 +2202,9 @@
       if (state.liveWeather) {
         applyLiveWeatherData(state.liveWeather);
       } else {
-        Object.assign(state, clockItems());
+        Object.assign(state, clockItems(), { humidity: 50 }); // 날씨를 못 받았으면 처음 값으로 되돌린다
+        el.sliderHumidity.value = state.humidity;
+        document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
         updateEnvUiSync();
       }
       restyleAll();
@@ -2260,10 +2266,7 @@
       el.btnGenAiChecklist.addEventListener("click", requestAiChecklist);
     }
 
-    el.btnOpenPcyModal.addEventListener("click", () => {
-      if (el.pcyModal) el.pcyModal.classList.add("hidden");
-      window.open("report_lsh.html", "_blank");
-    });
+    el.btnOpenReport.addEventListener("click", () => window.open("report_lsh.html", "_blank"));
     el.modeSeg.querySelectorAll("button").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (state.riskMode !== btn.dataset.mode) setMode(btn.dataset.mode);
@@ -2301,11 +2304,6 @@
       state.sim.playing = false;
       state.sim.t = Number(e.target.value);
     });
-    el.btnClosePcyModal.addEventListener("click", () => el.pcyModal.classList.add("hidden"));
-    el.pcyModal.addEventListener("click", (e) => {
-      if (e.target === el.pcyModal) el.pcyModal.classList.add("hidden");
-    });
-
     map.on("moveend", () => {
       clearTimeout(moveTimer);
       moveTimer = setTimeout(() => {
