@@ -1,0 +1,561 @@
+{
+  "seed": 42,
+  "data": {
+    "all_fires": 230071,
+    "building_fires": 150893,
+    "train": 101220,
+    "test": 49673,
+    "large_loss_cut_krw_thousand": 35492
+  },
+  "condition_example": {
+    "all": {
+      "large_loss_rate": 0.0655,
+      "times_average": 1.0
+    },
+    "steel": {
+      "large_loss_rate": 0.2001,
+      "times_average": 3.06
+    },
+    "night": {
+      "large_loss_rate": 0.1053,
+      "times_average": 1.61
+    },
+    "steel_and_night": {
+      "large_loss_rate": 0.3292,
+      "times_average": 5.03
+    }
+  },
+  "frequent_pairs": {
+    "all_fires": {
+      "baskets": 230071,
+      "frequent_items": 82,
+      "direct_pair_counters": 8821,
+      "apriori_candidates": 3321,
+      "pcy_candidates": 1267,
+      "pcy_buckets": 32771,
+      "candidate_reduction": 0.6185,
+      "frequent_pairs": 1267,
+      "all_methods_identical": true
+    },
+    "building_fires": {
+      "baskets": 150893,
+      "frequent_items": 37,
+      "direct_pair_counters": 564,
+      "apriori_candidates": 666,
+      "pcy_candidates": 390,
+      "pcy_buckets": 32771,
+      "candidate_reduction": 0.4144,
+      "frequent_pairs": 390,
+      "all_methods_identical": true
+    }
+  },
+  "rule_stability": {
+    "passed_rules": 208,
+    "passed_kept": 203,
+    "rejected_rules": 57,
+    "rejected_kept": 47,
+    "passed_mean_ratio": 2.33,
+    "rejected_mean_ratio": 1.48,
+    "keep_ratio_threshold": 1.15
+  },
+  "validation": {
+    "property": {
+      "base_rate": 0.0764,
+      "pcy_lift": {
+        "auc": 0.7319,
+        "auc_ci95": [
+          0.7225,
+          0.7412
+        ],
+        "top10_hit_rate": 0.2579
+      },
+      "pcy_ratio": {
+        "auc": 0.7319,
+        "auc_ci95": [
+          0.7225,
+          0.7412
+        ],
+        "top10_hit_rate": 0.2579
+      },
+      "pcy_target_only": {
+        "auc": 0.7373,
+        "auc_ci95": [
+          0.728,
+          0.7466
+        ],
+        "top10_hit_rate": 0.2579
+      },
+      "pcy_plus_weather": {
+        "auc": 0.7259,
+        "auc_ci95": [
+          0.7165,
+          0.7353
+        ],
+        "top10_hit_rate": 0.2388
+      },
+      "mix_current": {
+        "auc": 0.7326,
+        "auc_ci95": [
+          0.7233,
+          0.742
+        ],
+        "top10_hit_rate": 0.2318
+      },
+      "mix_tuned": {
+        "auc": 0.7351,
+        "auc_ci95": [
+          0.7258,
+          0.7444
+        ],
+        "top10_hit_rate": 0.252
+      },
+      "baseline_struct": {
+        "auc": 0.673,
+        "auc_ci95": [
+          0.6633,
+          0.6828
+        ],
+        "top10_hit_rate": 0.1449
+      },
+      "baseline_night": {
+        "auc": 0.5446,
+        "auc_ci95": [
+          0.5349,
+          0.5544
+        ],
+        "top10_hit_rate": 0.1183
+      },
+      "baseline_single_item": {
+        "auc": 0.7344,
+        "auc_ci95": [
+          0.7251,
+          0.7437
+        ],
+        "top10_hit_rate": 0.2276
+      },
+      "tree": {
+        "auc": 0.7351,
+        "auc_ci95": [
+          0.7258,
+          0.7444
+        ],
+        "top10_hit_rate": 0.2655
+      }
+    },
+    "casualty": {
+      "base_rate": 0.0577,
+      "pcy_lift": {
+        "auc": 0.5424,
+        "auc_ci95": [
+          0.5313,
+          0.5535
+        ],
+        "top10_hit_rate": 0.0557
+      },
+      "pcy_ratio": {
+        "auc": 0.543,
+        "auc_ci95": [
+          0.5319,
+          0.5541
+        ],
+        "top10_hit_rate": 0.0555
+      },
+      "pcy_target_only": {
+        "auc": 0.6041,
+        "auc_ci95": [
+          0.5929,
+          0.6154
+        ],
+        "top10_hit_rate": 0.1073
+      },
+      "pcy_plus_weather": {
+        "auc": 0.542,
+        "auc_ci95": [
+          0.5308,
+          0.5531
+        ],
+        "top10_hit_rate": 0.0573
+      },
+      "mix_current": {
+        "auc": 0.5425,
+        "auc_ci95": [
+          0.5314,
+          0.5536
+        ],
+        "top10_hit_rate": 0.0575
+      },
+      "mix_tuned": {
+        "auc": 0.5422,
+        "auc_ci95": [
+          0.5311,
+          0.5534
+        ],
+        "top10_hit_rate": 0.0536
+      },
+      "baseline_struct": {
+        "auc": 0.5042,
+        "auc_ci95": [
+          0.4933,
+          0.5151
+        ],
+        "top10_hit_rate": 0.0593
+      },
+      "baseline_night": {
+        "auc": 0.5231,
+        "auc_ci95": [
+          0.512,
+          0.5341
+        ],
+        "top10_hit_rate": 0.0743
+      },
+      "baseline_single_item": {
+        "auc": 0.5891,
+        "auc_ci95": [
+          0.5779,
+          0.6003
+        ],
+        "top10_hit_rate": 0.0859
+      },
+      "tree": {
+        "auc": 0.6257,
+        "auc_ci95": [
+          0.6145,
+          0.6369
+        ],
+        "top10_hit_rate": 0.1137
+      }
+    }
+  },
+  "pair_vs_single": {
+    "test_fires": 49673,
+    "test_large_loss": 3793,
+    "top_share": 0.1,
+    "hit_rate_difference": 0.0303,
+    "hit_rate_difference_ci95": [
+      0.023,
+      0.038
+    ],
+    "auc_difference": -0.0025,
+    "auc_difference_ci95": [
+      -0.0082,
+      0.0033
+    ],
+    "bootstrap_reps": 1000,
+    "single_best_condition": "구조(기둥벽):철골조",
+    "single_top_tie_share": 0.1315,
+    "large_loss_without_any_rule": 518,
+    "missed_but_matching_a_passed_pair": 340
+  },
+  "interaction": {
+    "hit_rate_by_share": {
+      "2%": {
+        "pair": 0.3663,
+        "two_singles_multiplied": 0.2449,
+        "single": 0.2276
+      },
+      "5%": {
+        "pair": 0.2731,
+        "two_singles_multiplied": 0.2461,
+        "single": 0.2276
+      },
+      "10%": {
+        "pair": 0.2579,
+        "two_singles_multiplied": 0.2572,
+        "single": 0.2276
+      },
+      "20%": {
+        "pair": 0.2061,
+        "two_singles_multiplied": 0.1992,
+        "single": 0.201
+      }
+    },
+    "product_auc": 0.7435,
+    "pair_minus_product": [
+      {
+        "top_share": 0.02,
+        "hit_rate_difference": 0.1213,
+        "hit_rate_difference_ci95": [
+          0.0907,
+          0.1488
+        ],
+        "auc_difference": -0.0116,
+        "auc_difference_ci95": [
+          -0.017,
+          -0.0064
+        ]
+      },
+      {
+        "top_share": 0.05,
+        "hit_rate_difference": 0.027,
+        "hit_rate_difference_ci95": [
+          0.0053,
+          0.0461
+        ],
+        "auc_difference": -0.0116,
+        "auc_difference_ci95": [
+          -0.017,
+          -0.0064
+        ]
+      },
+      {
+        "top_share": 0.1,
+        "hit_rate_difference": 0.0007,
+        "hit_rate_difference_ci95": [
+          -0.0085,
+          0.0096
+        ],
+        "auc_difference": -0.0116,
+        "auc_difference_ci95": [
+          -0.017,
+          -0.0064
+        ]
+      }
+    ],
+    "steel_fires_in_industrial": 0.6262,
+    "property_rules": 94,
+    "rules_above_product": 49,
+    "top_rules": [
+      {
+        "items": [
+          "구조(기둥벽):철골조",
+          "시간대:심야(00-06)"
+        ],
+        "lift": 4.95,
+        "single_lifts": [
+          3.01,
+          1.63
+        ],
+        "product_of_singles": 4.91
+      },
+      {
+        "items": [
+          "시간대:심야(00-06)",
+          "장소중:공장시설"
+        ],
+        "lift": 4.8,
+        "single_lifts": [
+          1.63,
+          2.95
+        ],
+        "product_of_singles": 4.81
+      },
+      {
+        "items": [
+          "구조(지붕):샌드위치패널",
+          "시간대:심야(00-06)"
+        ],
+        "lift": 4.65,
+        "single_lifts": [
+          2.74,
+          1.63
+        ],
+        "product_of_singles": 4.47
+      },
+      {
+        "items": [
+          "시간대:심야(00-06)",
+          "장소대:산업시설"
+        ],
+        "lift": 4.22,
+        "single_lifts": [
+          1.63,
+          2.59
+        ],
+        "product_of_singles": 4.23
+      },
+      {
+        "items": [
+          "구조(기둥벽):철골조",
+          "장소중:창고시설"
+        ],
+        "lift": 3.91,
+        "single_lifts": [
+          3.01,
+          1.98
+        ],
+        "product_of_singles": 5.97
+      },
+      {
+        "items": [
+          "구조(기둥벽):철골조",
+          "출동도착:7분이상"
+        ],
+        "lift": 3.85,
+        "single_lifts": [
+          3.01,
+          1.66
+        ],
+        "product_of_singles": 5.0
+      },
+      {
+        "items": [
+          "장소중:공장시설",
+          "출동도착:7분이상"
+        ],
+        "lift": 3.7,
+        "single_lifts": [
+          2.95,
+          1.66
+        ],
+        "product_of_singles": 4.9
+      },
+      {
+        "items": [
+          "구조(기둥벽):철골조",
+          "장소대:산업시설"
+        ],
+        "lift": 3.69,
+        "single_lifts": [
+          3.01,
+          2.59
+        ],
+        "product_of_singles": 7.81
+      }
+    ]
+  },
+  "alternatives": {
+    "tree_hit_rate_by_share": {
+      "2%": 0.4131,
+      "5%": 0.322,
+      "10%": 0.2655
+    },
+    "tree_minus_pair": [
+      {
+        "top_share": 0.02,
+        "hit_rate_difference": 0.0468,
+        "hit_rate_difference_ci95": [
+          0.0183,
+          0.079
+        ],
+        "auc_difference": 0.0032,
+        "auc_difference_ci95": [
+          -0.0026,
+          0.0089
+        ]
+      },
+      {
+        "top_share": 0.05,
+        "hit_rate_difference": 0.0489,
+        "hit_rate_difference_ci95": [
+          0.0331,
+          0.0646
+        ],
+        "auc_difference": 0.0032,
+        "auc_difference_ci95": [
+          -0.0026,
+          0.0089
+        ]
+      },
+      {
+        "top_share": 0.1,
+        "hit_rate_difference": 0.0076,
+        "hit_rate_difference_ci95": [
+          0.0006,
+          0.0138
+        ],
+        "auc_difference": 0.0032,
+        "auc_difference_ci95": [
+          -0.0026,
+          0.0089
+        ]
+      }
+    ],
+    "all_passed_pairs": {
+      "hit_rate_by_share": {
+        "2%": 0.3663,
+        "5%": 0.2731,
+        "10%": 0.2579
+      },
+      "auc": 0.7434,
+      "large_losses_recovered": 340,
+      "recovered_in_top10": 0
+    }
+  },
+  "sensitivity": [
+    {
+      "train": "2020-2021",
+      "test": "2022",
+      "large_loss_top_share": 0.05,
+      "pair_top10": 0.2393,
+      "single_top10": 0.2073
+    },
+    {
+      "train": "2020-2022",
+      "test": "2023",
+      "large_loss_top_share": 0.05,
+      "pair_top10": 0.2523,
+      "single_top10": 0.2231
+    },
+    {
+      "train": "2020-2023",
+      "test": "2024",
+      "large_loss_top_share": 0.05,
+      "pair_top10": 0.255,
+      "single_top10": 0.221
+    },
+    {
+      "train": "2020-2023",
+      "test": "2025",
+      "large_loss_top_share": 0.05,
+      "pair_top10": 0.2608,
+      "single_top10": 0.2343
+    },
+    {
+      "train": "2020-2023",
+      "test": "2024-2025",
+      "large_loss_top_share": 0.1,
+      "pair_top10": 0.3769,
+      "single_top10": 0.3325
+    },
+    {
+      "train": "2020-2023",
+      "test": "2024-2025",
+      "large_loss_top_share": 0.01,
+      "pair_top10": 0.0621,
+      "single_top10": 0.0748
+    }
+  ],
+  "restricted_items": {
+    "without_dispatch_time": {
+      "pair_top10": 0.2545,
+      "single_top10": 0.2276
+    },
+    "building_items_only": {
+      "pair_top10": 0.2633,
+      "single_top10": 0.2276
+    }
+  },
+  "demo_map": {
+    "buildings": 4982,
+    "usage_or_structure_estimated": 550,
+    "any_rule_item_estimated": 1416,
+    "shops_treated_as_restaurants": 1592
+  },
+  "lsh": {
+    "fires": 148338,
+    "distinct_patterns": 15429,
+    "queries": 200,
+    "mean_share_compared": 0.0237,
+    "mean_recall_at_10": 0.9845,
+    "min_recall_at_10": 0.7
+  },
+  "timing": {
+    "machine": "Darwin arm64, Python 3.12.16",
+    "frequent_pairs_seconds": {
+      "all_fires": {
+        "direct": 0.569,
+        "apriori": 1.596,
+        "pcy": 2.66
+      },
+      "building_fires": {
+        "direct": 0.167,
+        "apriori": 0.449,
+        "pcy": 0.684
+      }
+    },
+    "lsh": {
+      "exact_median_ms": 7.8,
+      "lsh_median_ms": 0.2
+    }
+  }
+}

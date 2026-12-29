@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import math
@@ -20,6 +21,7 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -110,7 +112,7 @@ USABILITY_PREFIX_MAP: dict[str, str] = {
     "05": "업무/공공시설",
     "06": "업무/공공시설",
     "07": "전통시장/상점가",
-    "08": "교육연구시설",
+    "08": "업무/공공시설",  # 운수시설 (역, 터미널)
     "09": "업무/공공시설",
     "10": "교육연구시설",
     "11": "업무/공공시설",
@@ -942,10 +944,7 @@ def _map_usage(usability: str, name: str, subdistrict: str, area_m2: float, rng:
     code = (usability or "").strip()
     prefix = code[:2] if len(code) >= 2 else ""
     if prefix in USABILITY_PREFIX_MAP:
-        mapped = USABILITY_PREFIX_MAP[prefix]
-        if mapped == "제1·2종 근린생활시설" and subdistrict in {"원리", "상리", "명리"} and area_m2 < 400 and rng.random() < 0.22:
-            return "전통시장/상점가", True
-        return mapped, True
+        return USABILITY_PREFIX_MAP[prefix], True
 
     # 지하철역·터미널·관공서·업무빌딩 명칭 우선 판별 (공동주택 오분류 방지)
     base_token = clean_nm.split("(")[0].strip()
@@ -1573,6 +1572,43 @@ def fuse_and_score_vworld_features(
         "bldg_raw_count": len(bldg_raw),
     }
     return out_features, stats
+
+
+# 인증키가 없을 때 쓰는 조치원역 일대 저장본 (scripts/save_demo_snapshot.py로 만든다)
+DEMO_SNAPSHOT_PATH = ROOT_DIR / "data" / "demo_jochiwon.json.gz"
+DEMO_PLACE = {"title": "조치원역 (저장된 데모)", "address": "세종특별자치시 조치원읍", "lat": 36.6012, "lon": 127.2960}
+DEMO_NOTICE = "인증키가 없어 저장된 조치원역 일대 데이터를 보여줍니다. 다른 지역은 브이월드 인증키가 필요합니다."
+
+
+@lru_cache(maxsize=1)
+def load_demo_snapshot() -> dict[str, Any] | None:
+    if not DEMO_SNAPSHOT_PATH.is_file():
+        return None
+    with gzip.open(DEMO_SNAPSHOT_PATH, "rt", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def get_demo_dataset(min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> dict[str, Any]:
+    """저장본에서 화면 영역 안의 건물만 골라 get_viewport_dataset과 같은 형식으로 반환한다."""
+    demo = load_demo_snapshot()
+    if demo is None:
+        raise RuntimeError("브이월드 인증키(VWORLD_API_KEY)와 저장된 데모 데이터가 모두 없습니다.")
+    features = [
+        f
+        for f in demo["buildings"]["features"]
+        if min_lon <= f["properties"]["centroid_lon"] <= max_lon and min_lat <= f["properties"]["centroid_lat"] <= max_lat
+    ]
+    return {
+        "buildings": {**demo["buildings"], "features": features},
+        "stations": demo["stations"],
+        "meta": {
+            **demo["meta"],
+            "demo": True,
+            "notice": DEMO_NOTICE,
+            "total_buildings": len(features),
+            "ledger_matched": sum(1 for f in features if f["properties"]["has_real_ledger"]),
+        },
+    }
 
 
 def get_viewport_dataset(

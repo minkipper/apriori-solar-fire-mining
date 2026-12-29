@@ -351,17 +351,17 @@
       <div class="kpi-card">
         <div class="label">PCY (k=2) 후보 쌍 압축</div>
         <div class="value" id="kpi-pcy">41.4% 절감</div>
-        <div class="desc">666쌍 → 390쌍 (전체 23만건 기준 61.85% 절감, 정확도 100%)</div>
+        <div class="desc">666쌍 → 390쌍 (전체 23만건 기준 61.85% 절감, 결과 동일)</div>
       </div>
       <div class="kpi-card">
         <div class="label">본페로니 검증 통과 규칙</div>
         <div class="value" id="kpi-rules">125개</div>
-        <div class="desc">미래(2024-2025) 재현율 100.0% · 평균 Lift 유지율 98.5%</div>
+        <div class="desc">검정을 통과한 규칙의 97.6%(203/208)가 2024-2025년에도 유지</div>
       </div>
       <div class="kpi-card">
         <div class="label">MinHash · LSH 탐색 효율</div>
-        <div class="value">98.33% 절감</div>
-        <div class="desc">질의 중앙값 0.83ms (전수 스캔 대비 43.7배 고속화)</div>
+        <div class="value">97.6% 절감</div>
+        <div class="desc">패턴의 2.4%만 비교해 상위 10개의 98.5%를 찾음 (질의 200개 평균)</div>
       </div>
     </section>
 
@@ -370,7 +370,7 @@
       <h2>1. MMDS 3단계 결합 파이프라인 ( PCY → 본페로니 → MinHash &amp; LSH):</h2>
       <p class="lead">
         단순 빈도 집계만으로는 후보 조합 폭발(메모리 병목), 우연한 가짜 상관관계(다중검정 오류), 그리고 수십만 건 중 유사 사례 실시간 검색 지연 문제가 발생합니다.
-        본 시스템은 빅데이터 마이닝의 세 가지 핵심 기법을 순차 결합해 이 문제를 모두 해결했습니다.
+        본 시스템은 빅데이터 마이닝의 세 가지 기법을 순서대로 결합합니다. 이 데이터 규모에서는 단순 집계와 전수 비교로도 충분히 빠르다는 점도 함께 확인했습니다.
       </p>
 
       <div class="callout">
@@ -393,7 +393,7 @@
             <ul>
               <li><strong>후보 압축:</strong> 이론 666쌍 → <strong id="st-pcy-c2">390쌍</strong> (<span id="st-pcy-red">41.4%</span> 절감, 충돌 0건)</li>
               <li><strong>정확도 보존:</strong> A-Priori·전수 조합과 <code>L2</code> 결과 <strong>100% 일치</strong></li>
-              <li><strong>속도 최적화:</strong> 불필요한 <code>k=3</code> 제거로 프로덕션 <strong>0.99초</strong> 완료</li>
+              <li><strong>집계 시간:</strong> PCY 약 <strong>0.7초</strong>, 단순 집계 약 0.2초 (품목이 37개뿐이라 PCY의 속도 이점은 없음)</li>
             </ul>
           </div>
         </article>
@@ -409,7 +409,7 @@
           <div class="stage-metrics">
             <ul>
               <li><strong>가짜 규칙 제거:</strong> 무검정 대비 표본 부족·유의성 미달 규칙 <strong id="st-bonf-rej">14개 기각</strong></li>
-              <li><strong>미래 재현성 실증:</strong> 2024-2025 검증에서 통과군 <strong>100% 유지</strong> (기각군은 26.1% 붕괴)</li>
+              <li><strong>미래 재현성 실증:</strong> 2024-2025 검증에서 통과군 <strong>97.6% 유지</strong> (탈락군은 82.5% 유지)</li>
               <li><strong>최종 채택:</strong> 신뢰도 검증 통과 <strong id="st-bonf-pass">125개</strong> 핵심 규칙</li>
             </ul>
           </div>
@@ -425,9 +425,9 @@
           </p>
           <div class="stage-metrics">
             <ul>
-              <li><strong>후보 절감:</strong> 148,338건 중 평균 <strong>98.33%</strong> 즉시 제외</li>
-              <li><strong>응답 속도:</strong> 평균 <strong>3.92ms</strong> (중앙값 <strong>0.83ms</strong>, 전수 대비 43.7배)</li>
-              <li><strong>근사 정밀도:</strong> 실제 자카드 유사도 대비 평균 오차 MAE <strong>0.0388</strong></li>
+              <li><strong>후보 절감:</strong> 조건 패턴 15,429개 중 평균 <strong>97.6%</strong>를 비교 없이 제외</li>
+              <li><strong>응답 속도:</strong> 중앙값 약 <strong>0.2ms</strong> (전수 비교 약 8ms)</li>
+              <li><strong>재현율:</strong> 정확한 자카드 검색의 상위 10개 중 평균 <strong>98.5%</strong>를 찾음</li>
             </ul>
           </div>
         </article>
@@ -439,17 +439,17 @@
       <h2>2. 점수는 어떻게 계산되나요? (재산피해 · 인명피해 분리 기준)</h2>
       <p class="lead">
         큰 재산피해는 주로 <strong>밤에 사람이 없는 공장·창고</strong>에서 나지만, 인명피해는 <strong>사람이 머무는 주택·작은 건물</strong>에서 더 자주 일어납니다.
-        성격이 완전히 다르기 때문에 두 점수를 따로 계산해 보여줍니다.
+        성격이 완전히 다르기 때문에 두 점수를 따로 보여줍니다. 단, 재산피해 점수에는 인명피해 배수도 일부 들어갑니다.
       </p>
 
       <div class="two-col">
         <div class="model-box">
           <h3>🔥 재산피해 점수 (100점 만점) — "불이 나면 피해가 얼마나 커질까?"</h3>
           <ul>
-            <li><strong>① 과거 대형화재 패턴 (최대 60점):</strong> 과거 6년 화재 데이터에서 <em>이 건물과 비슷한 조건(예: 심야 + 철골조)</em>이 평소보다 몇 배 더 큰 불로 번졌는지 점수로 바꿉니다. 위험한 조건이 여러 개 겹치면 가산점을 더합니다.</li>
+            <li><strong>① 과거 위험 패턴 (최대 60점):</strong> 과거 6년 화재 데이터에서 <em>이 건물과 비슷한 조건(예: 심야 + 철골조)</em>이 평균보다 몇 배 더 자주 피해를 냈는지 점수로 바꿉니다. 배수는 <strong>대형 재산피해와 인명피해 중 큰 값</strong>을 쓰므로, 주택처럼 재산피해는 작아도 인명피해가 잦은 조건도 점수에 들어갑니다. 위험한 조건이 여러 개 겹치면 가산점을 더합니다.</li>
             <li><strong>② 건물 자체 환경 (최대 40점):</strong> 실제 지도와 건축물대장 정보로 4가지를 더합니다.
               건물이 오래된 정도(<strong>10점</strong>) + 불에 잘 타는 재료 여부(<strong>10점</strong>, 목조·샌드위치패널 등) + 20m 안에 붙어 있는 주변 건물 수(<strong>8점</strong>) + 건물 안 음식점·카페 등 불을 쓰는 가게 수(<strong>12점</strong>)</li>
-            <li><strong>③ 지금 날씨 반영 (가감점):</strong> 현재 공기가 건조하거나(습도 45% 미만) 바람이 강하면(초속 4m 초과) 점수를 올리고, 습하면 낮춥니다.</li>
+            <li><strong>③ 지금 날씨 반영 (가감점):</strong> 현재 공기가 건조하거나(습도 45% 미만) 바람이 강하면(초속 4m 초과) 점수를 올리고, 습하면 낮춥니다. 조건을 바꿔 보는 기능이며, 검증에서는 상위 10% 적중률을 높이지 못했습니다(25.8% → 23.9%).</li>
             <li><strong>등급 기준:</strong> 75점↑ <strong>위험(A)</strong> · 60-74점 <strong>경고(B)</strong> · 45-59점 <strong>주의(C)</strong> · 30-44점 <strong>보통(D)</strong> · 30점 미만 <strong>안전(E)</strong></li>
           </ul>
         </div>
@@ -459,76 +459,90 @@
             <li><strong>스무고개 방식(결정 트리) 분류:</strong> 과거 6년 건물 화재 15만 건을 건물 용도·크기(연면적)·시간대·계절 등 <span id="st-tree-vocab">41</span>가지 질문으로 나누어 <span id="st-tree-leaves">59</span>개 유형으로 정리했습니다.</li>
             <li><strong>평균과 비교해 점수화:</strong> 이 건물과 비슷한 과거 화재에서 실제로 사람이 다친 비율이 전체 평균(5.5%)의 몇 배인지 계산합니다.</li>
             <li><strong>쉬운 점수 공식:</strong> 평균과 같으면(1배) 약 <strong>33점</strong>, 평균의 2배면 약 <strong>67점</strong>, <strong>평균의 3배 이상이면 100점</strong>으로 표시합니다.</li>
-            <li><strong>왜 분리했을까?:</strong> 재산피해 점수로 인명피해를 맞히려고 하면 동전 던지기(정확도 0.49)보다 못하지만, 전용 모델로 분리하자 정확도가 크게 올라갔습니다.</li>
+            <li><strong>왜 분리했을까?:</strong> 재산피해 점수로 인명피해를 맞히려고 하면 동전 던지기(0.50)에 가깝습니다(AUC 0.542). 인명피해 기준으로 따로 채점하면 0.604, 연면적을 더한 결정 트리는 0.626입니다.</li>
           </ul>
         </div>
       </div>
 
       <h3 style="margin: 14px 0 8px; font-size: 15px;">📈 실제로 얼마나 잘 맞힐까? (2020-2023년으로 학습 → 2024-2025년 미래 화재 49,673건 시험)</h3>
       <p class="muted" style="margin: 0 0 10px;">
-        * <strong>전체 판별력(ROC-AUC):</strong> 0.50이면 무작위(찍기), 1.00에 가까울수록 위험한 건물을 잘 골라냅니다. &nbsp;
-        * <strong>상위 10% 적중률:</strong> 모델이 "가장 위험하다"고 꼽은 상위 10% 건물에서 실제 대형·인명 화재가 평균보다 몇 배 더 많이 나왔는지 보여줍니다.
+        * <strong>전체 판별력(ROC-AUC):</strong> 0.50이면 무작위(찍기), 1.00에 가까울수록 대형 피해 화재를 잘 가려냅니다. &nbsp;
+        * <strong>상위 10% 적중률:</strong> 점수가 가장 높은 10% 화재 중 실제로 대형 재산피해나 인명피해가 난 비율입니다. 모든 값은 <code>scripts/reproduce_report.py</code>로 다시 계산할 수 있습니다.
       </p>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>예측 목표</th>
-              <th>비교 방식 (발전 단계)</th>
-              <th>전체 판별력 (ROC-AUC)</th>
-              <th>정밀도 지수 (PR-AUC)</th>
-              <th>상위 10% 실제 적중률 (평균 대비)</th>
-              <th>핵심 특징</th>
+              <th>비교 방식</th>
+              <th>전체 구분력 (AUC)</th>
+              <th>상위 10% 적중률 (평균 대비)</th>
+              <th>설명</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td><span class="pill pill-prop">대형 재산피해</span></td>
-              <td>단일 변수(1D) 기준선</td>
-              <td>0.7513</td>
-              <td>0.1466</td>
-              <td>18.70% (3.23배)</td>
-              <td>개별 속성 최대 Lift만 사용</td>
+              <td>심야 여부만</td>
+              <td>0.545</td>
+              <td>11.8% (1.55배)</td>
+              <td>단순 기준</td>
             </tr>
             <tr>
               <td><span class="pill pill-prop">대형 재산피해</span></td>
-              <td>무검정 PCY (k=2, maxLift)</td>
-              <td>0.7579</td>
-              <td>0.1773</td>
-              <td>21.32% (3.68배)</td>
-              <td>표본 부족·가짜 규칙 혼입</td>
+              <td>건물 구조만</td>
+              <td>0.673</td>
+              <td>14.5% (1.90배)</td>
+              <td>단순 기준</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-prop">대형 재산피해</span></td>
+              <td>가장 위험한 조건 하나</td>
+              <td>0.734</td>
+              <td>22.8% (2.98배)</td>
+              <td>직접 비교 대상</td>
             </tr>
             <tr class="highlight">
               <td><span class="pill pill-prop">대형 재산피해</span></td>
-              <td>최종 PCY + 본페로니 다중 시너지 (60점 공식)</td>
-              <td><strong>0.7607</strong></td>
-              <td><strong>0.1937</strong></td>
-              <td><strong>22.39% (3.87배)</strong></td>
-              <td>PR-AUC +32.1%, Q5/Q1 실제 피해율 8.9배 격차</td>
+              <td>조건 두 개의 조합 (지도 패턴 점수)</td>
+              <td><strong>0.732</strong></td>
+              <td><strong>25.8% (3.38배)</strong></td>
+              <td>조건 하나보다 3.0%p 높음 (95% 구간 2.3-3.8%p)</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-prop">대형 재산피해</span></td>
+              <td>결정 트리 (깊이 4)</td>
+              <td>0.735</td>
+              <td>26.6% (3.48배)</td>
+              <td>참고</td>
             </tr>
             <tr>
               <td><span class="pill pill-cas">인명피해</span></td>
-              <td>기존 통합 PCY (재산피해 중심)</td>
-              <td>0.4882</td>
-              <td>0.0562</td>
-              <td>5.58% (0.97배)</td>
-              <td>재산·인명 메커니즘 차이로 변별력 상실</td>
+              <td>재산피해 중심 점수</td>
+              <td>0.542</td>
+              <td>5.6% (0.97배)</td>
+              <td>무작위에 가까움</td>
             </tr>
             <tr>
               <td><span class="pill pill-cas">인명피해</span></td>
-              <td>인명피해 단독 PCY + 본페로니 (k=2)</td>
-              <td>0.6011</td>
-              <td>0.0833</td>
-              <td>10.71% (1.86배)</td>
-              <td>타깃 분리만으로 AUC +0.11p 개선</td>
+              <td>가장 위험한 조건 하나</td>
+              <td>0.589</td>
+              <td>8.6% (1.49배)</td>
+              <td>단순 기준</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-cas">인명피해</span></td>
+              <td>같은 쌍을 인명피해로 채점</td>
+              <td>0.604</td>
+              <td>10.7% (1.86배)</td>
+              <td>목표를 나눈 효과</td>
             </tr>
             <tr class="highlight-cas">
               <td><span class="pill pill-cas">인명피해</span></td>
-              <td>최종 인명피해 전용 CART 결정 트리 (41개 피처)</td>
-              <td><strong>0.6257</strong></td>
-              <td><strong>0.0884</strong></td>
-              <td><strong>11.37% (1.97배)</strong></td>
-              <td>상위 20%(Q5) vs 하위 20%(Q1) 실제 피해율 3.1배 격차</td>
+              <td>결정 트리 (깊이 6 + 연면적)</td>
+              <td><strong>0.626</strong></td>
+              <td><strong>11.4% (1.97배)</strong></td>
+              <td>지도에서 사용</td>
             </tr>
           </tbody>
         </table>

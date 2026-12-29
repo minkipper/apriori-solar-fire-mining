@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 300" role="img" aria-label="인명피해는 재산피해와 따로 채점해야 한다" font-family="Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif">
+<rect width="860" height="300" fill="#ffffff"/>
+<text x="24" y="34" font-size="20" font-weight="700" fill="#22303a">인명피해는 재산피해와 따로 채점해야 한다</text>
+<text x="24" y="60" font-size="13" fill="#6b6b6b">인명피해 AUC · 막대는 무작위(0.5)보다 나은 만큼</text>
+<line x1="300" y1="84" x2="300" y2="280" stroke="#d9d9d9"/>
+<text x="288" y="108" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">재산피해 중심 점수</text>
+<path d="M300 92h134.3q4 0 4 4v14q0 4 -4 4h-134.3z" fill="#9aa3a8"/>
+<text x="448.3" y="108" font-size="15" font-weight="400" fill="#22303a">0.542</text>
+<text x="288" y="154" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">가장 위험한 조건 하나</text>
+<path d="M300 138h286.6q4 0 4 4v14q0 4 -4 4h-286.6z" fill="#9aa3a8"/>
+<text x="600.6" y="154" font-size="15" font-weight="400" fill="#22303a">0.589</text>
+<text x="288" y="200" font-size="15" text-anchor="end" font-weight="700" fill="#22303a">같은 쌍을 인명피해로 채점</text>
+<path d="M300 184h335.5q4 0 4 4v14q0 4 -4 4h-335.5z" fill="#c4432f"/>
+<text x="649.5" y="200" font-size="15" font-weight="700" fill="#22303a">0.604</text>
+<text x="288" y="246" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">결정 트리 (연면적 추가)</text>
+<path d="M300 230h406.0q4 0 4 4v14q0 4 -4 4h-406.0z" fill="#9aa3a8"/>
+<text x="720.0" y="246" font-size="15" font-weight="400" fill="#22303a">0.626</text>
+</svg>

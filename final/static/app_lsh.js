@@ -29,11 +29,18 @@
   // 피해 종류별 향상도 (재산피해 모드 = lift_prop, 인명피해 모드 = lift_cas)
   const ruleLiftFor = (r, mode) =>
     mode === "casualty" ? Number(r.lift_cas ?? r.ratio_cas ?? 0) : Number(r.lift_prop ?? r.ratio_prop ?? 0);
+  // The map's pattern score uses the larger of the two lifts (max_lift), so say which damage it came from.
+  const ruleDamageLabel = (r) =>
+    ruleLiftFor(r, "casualty") > ruleLiftFor(r, "property") ? "인명피해가 난 비율" : "대형 재산피해가 난 비율";
 
   const BASEMAPS = {
     vworld_base: {
       url: "/api/vworld/wmts/Base/{z}/{y}/{x}",
       attribution: "&copy; 국토교통부 브이월드(V-World)",
+    },
+    osm: {
+      url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      attribution: "&copy; OpenStreetMap contributors · 건물: 국토교통부 GIS건물통합정보(브이월드)",
     },
   };
 
@@ -120,10 +127,18 @@
     renderer: canvasRenderer,
   });
 
-  L.tileLayer(BASEMAPS.vworld_base.url, {
-    attribution: BASEMAPS.vworld_base.attribution,
-    maxZoom: 19,
-  }).addTo(map);
+  // 인증키가 있으면 브이월드 배경지도, 없으면 저장된 데모 위치와 키가 필요 없는 배경지도로 시작한다.
+  async function initBasemap() {
+    let demoPlace = null;
+    try {
+      demoPlace = (await (await fetch("/api/vworld/status")).json()).demo_place;
+    } catch {
+      demoPlace = null;
+    }
+    const base = demoPlace ? BASEMAPS.osm : BASEMAPS.vworld_base;
+    L.tileLayer(base.url, { attribution: base.attribution, maxZoom: 19 }).addTo(map);
+    if (demoPlace) map.setView([demoPlace.lat, demoPlace.lon], 17, { animate: false });
+  }
 
   const buildingGroup = L.layerGroup().addTo(map);
   const routeGroup = L.layerGroup().addTo(map);
@@ -395,6 +410,12 @@
     return "-";
   }
 
+  // 지도 아래 안내 배지. 내용이 없으면 숨긴다.
+  function showNotice(msg) {
+    if (msg) el.zoomHint.textContent = msg;
+    el.zoomHint.classList.toggle("hidden", !msg);
+  }
+
   function setStatusText(msg) {
     if (el.statusText) {
       el.statusText.textContent = msg;
@@ -556,7 +577,11 @@
       })
       .join("");
     const modelTag = data.model ? `<div class="ai-model-meta">생성 모델: Upstage ${escapeHtml(data.model)} (유사 사례 근거 반영)</div>` : "";
+    const exampleTag = data.example_of
+      ? `<p class="muted-note">저장된 예시입니다. ${escapeHtml(data.example_of)}에 대해 Solar가 실제로 생성한 답변이며, 지금 고른 건물의 답변은 UPSTAGE_API_KEY를 넣으면 생성됩니다.</p>`
+      : "";
     el.icAiResult.innerHTML = `
+      ${exampleTag}
       ${summary ? `<div class="ai-summary">${summary}</div>` : ""}
       <div class="ai-check-list">${itemsHtml}</div>
       ${modelTag}
@@ -727,7 +752,7 @@
 
       let pcyReasonHtml = "";
       if (matchedRules.length === 0) {
-        pcyReasonHtml = "이 건물과 현재 시간·날씨 조건에 해당하는 과거 대형화재 패턴이 없어 <strong>0점</strong>이 반영되었습니다.";
+        pcyReasonHtml = "이 건물과 현재 시간·날씨 조건에 해당하는 과거 위험 패턴이 없어 <strong>0점</strong>이 반영되었습니다.";
       } else {
         const topRule = matchedRules[0];
         const topPair = topRule.items.map((it) => `<code>${escapeHtml(it)}</code>`).join(" + ");
@@ -739,7 +764,7 @@
             : " (추가 겹침 점수 없음)";
         const capNote = baseLogPts + overlapPts > 60 ? " → 최대 60점으로 제한" : "";
         pcyReasonHtml =
-          `가장 위험한 조건 조합인 ${topPair}은 대형화재로 번진 비율이 평균의 <strong>${ruleLift(topRule).toFixed(2)}배</strong>라서 ` +
+          `가장 위험한 조건 조합인 ${topPair}은 ${ruleDamageLabel(topRule)}이 평균의 <strong>${ruleLift(topRule).toFixed(2)}배</strong>라서 ` +
           `기본 <strong>${baseLogPts}점</strong>${overlapText}${capNote}, 총 <strong>${pcyBonus}점</strong>이 반영되었습니다.`;
       }
 
@@ -766,10 +791,11 @@
         </div>
         <div class="sd-block">
           <div class="sd-head">
-            <span>과거 대형화재 패턴 점수</span>
+            <span>과거 위험 패턴 점수</span>
             <strong>${pcyBonus} / 60점</strong>
           </div>
           <div class="sd-pcy-reason">${pcyReasonHtml}</div>
+          <div class="sd-sub">배수는 대형 재산피해와 인명피해 중 큰 값을 씁니다.</div>
         </div>
         ${weatherLine}
       `;
@@ -845,7 +871,9 @@
     if (displayRules.length === 0) {
       el.icPcyRules.innerHTML = isCasRuleMode
         ? '<p class="muted-note">현재 조건에서 본페로니 유의성 검증을 통과한 고위험 인명피해 PCY(k=2) 패턴 미발동</p>'
-        : '<p class="muted-note">현재 조건에서 본페로니 유의성 검증을 통과한 고위험 재산피해 PCY(k=2) 패턴 미발동</p>';
+        : matchedRules.length > 0
+          ? '<p class="muted-note">재산피해가 큰 패턴은 없습니다. 이 건물의 패턴 점수는 인명피해가 잦은 조건에서 나왔습니다.</p>'
+          : '<p class="muted-note">현재 조건에서 본페로니 유의성 검증을 통과한 고위험 재산피해 PCY(k=2) 패턴 미발동</p>';
     } else {
       displayRules.slice(0, 3).forEach((rule) => {
         const card = document.createElement("div");
@@ -974,7 +1002,7 @@
     const title = cas ? "🚑 인명피해 위험 (불이 났을 때)" : "🔥 재산피해 종합 위험 (0-100점)";
     const note = cas
       ? "같은 조건의 과거 화재에서 사상자가 나온 비율 ÷ 전체 평균 5.5%"
-      : "불이 났을 때 대형 피해로 번질 가능성. 화재 발생 확률이 아닙니다";
+      : "불이 났을 때 피해가 클 가능성. 재산피해와 인명피해 패턴 중 큰 쪽을 반영하며, 화재 발생 확률이 아닙니다";
     el.mapLegend.innerHTML =
       `<h4>${title}</h4>` +
       rows
@@ -995,11 +1023,11 @@
     }
     const grade = ev.dynamicGrade.replace(/\(.\)/, "");
     if (!ev.matchedRules.length) {
-      return `종합 위험 '${grade}'. 지금 조건에서 대형 피해로 이어진 과거 패턴은 걸리지 않았습니다.`;
+      return `종합 위험 '${grade}'. 지금 조건에서 걸린 과거 위험 패턴은 없습니다.`;
     }
     const top = ev.matchedRules[0];
     const plain = top.items.map((it) => it.split(":").pop().replace(/\(.*\)/, "")).join(" + ");
-    return `종합 위험 '${grade}'. 과거 화재에서 '${plain}' 조건은 대형 피해가 평균의 ${ruleLift(top).toFixed(1)}배였습니다.`;
+    return `종합 위험 '${grade}'. 과거 화재에서 '${plain}' 조건은 ${ruleDamageLabel(top)}이 평균의 ${ruleLift(top).toFixed(1)}배였습니다.`;
   }
 
   function restyleAll() {
@@ -1057,6 +1085,7 @@
       return;
     }
     el.zoomHint.classList.add("hidden");
+    showNotice(state.currentMeta.notice);
     renderBuildings(data.buildings);
     renderStations(data.stations);
     updateSummaryStatus(fromCache);
@@ -1072,7 +1101,7 @@
       stationGroup.clearLayers();
       state.layerById.clear();
       buildingLayer = null;
-      el.zoomHint.classList.remove("hidden");
+      showNotice("지도를 확대하면 화재 위험도를 볼 수 있습니다.");
       setStatusText("지도를 확대하면 화재 위험도를 볼 수 있습니다.");
       return;
     }
@@ -1102,6 +1131,7 @@
       const data = await resp.json();
       if (!resp.ok || data.error) {
         setStatusText(data.error || "건물 조회 실패");
+        showNotice(data.error || "건물 조회 실패");
         return;
       }
       setCache(bbox, data);
@@ -1109,6 +1139,7 @@
     } catch (err) {
       if (err.name === "AbortError") return;
       setStatusText(`조회 오류: ${err.message}`);
+      showNotice(`조회 오류: ${err.message}`);
     }
   }
 
@@ -1132,7 +1163,7 @@
         return true;
       });
       if (items.length === 0) {
-        el.searchResults.innerHTML = `<div class="sr-item muted">${data.error || "검색 결과가 없습니다."}</div>`;
+        el.searchResults.innerHTML = `<div class="sr-item muted">${escapeHtml(data.error || data.notice || "검색 결과가 없습니다.")}</div>`;
         return;
       }
       el.searchResults.innerHTML = "";
@@ -1410,6 +1441,7 @@
     bindEvents();
     renderLegend();
     updateEnvUiSync();
+    await initBasemap();
     await Promise.all([
       (async () => {
         try {

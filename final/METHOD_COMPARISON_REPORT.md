@@ -1,5 +1,7 @@
 # 📊 측정법 · 알고리즘별 성능 및 차이 종합 비교 보고서
 
+> **이전 보고서입니다 (2026-12-21).** 여기의 일부 수치(규칙 유지율 130/130, LSH 0.83ms와 43.7배, AUC 0.7607과 0.4882 등)는 저장소의 코드로 재현되지 않습니다. 현재 기준은 [최종 보고서](docs/최종_보고서.md)와 `data/report_results.json`입니다.
+
 > **작성일:** 2026-12-21  
 > **대상 데이터:** 소방청 6개년(2020–2025) 화재 현황 원천 데이터 **230,071건** (건축물 화재 **150,893건**)  
 > **재현 스크립트:** `fire_pipeline.py`, `scripts/mine_pcy_bonferroni_rules.py`, `scripts/similar_fire_lsh.py`, `scripts/validate_scores.py`

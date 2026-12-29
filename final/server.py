@@ -33,6 +33,8 @@ if str(BUNDLE_DIR) not in sys.path:
 from scripts import vworld_service  # noqa: E402
 
 SOLAR_API_URL = "https://api.upstage.ai/v1/chat/completions"
+# 키가 없을 때 보여줄 실제 Solar 응답 1건. "example_of"에 어느 건물의 답변인지 적혀 있다.
+DEMO_CHECKLIST_PATH = BUNDLE_DIR / "data" / "demo_checklist.json"
 DEFAULT_SOLAR_MODELS = ("solar-pro4", "solar-pro3", "solar-pro2")
 
 
@@ -60,6 +62,8 @@ def _extract_json_object(text: str) -> dict[str, Any]:
 def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
     """건물 분석 결과를 바탕으로 Upstage Solar 실시간 맞춤 예방 체크리스트를 생성한다."""
     api_key, configured_model = load_upstage_config()
+    if not api_key and DEMO_CHECKLIST_PATH.is_file():
+        return json.loads(DEMO_CHECKLIST_PATH.read_text(encoding="utf-8"))
     if not api_key or api_key.startswith("여기에"):
         raise RuntimeError("UPSTAGE_API_KEY가 설정되어 있지 않습니다. (.env 또는 시스템 환경변수 확인)")
 
@@ -75,7 +79,12 @@ def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
             f"{i}) [{items_str}] -> {r.get('primary_target', '위험')} 평균의 {r.get('max_lift', r.get('max_ratio', 1.0))}배(향상도) "
             f"(발화: {r.get('top_cause', '미상')}, 확산: {r.get('top_spread', '미상')})"
         )
-    rules_text = "\n".join(rules_lines) if rules_lines else "발동된 고위험 PCY 규칙 없음"
+    if rules_lines:
+        rules_text = "\n".join(rules_lines)
+    elif ev.get("pcyBonus"):
+        rules_text = "재산피해가 큰 규칙 없음 (PCY 점수는 인명피해가 잦은 조건에서 나옴)"
+    else:
+        rules_text = "발동된 고위험 PCY 규칙 없음"
 
     poi_names = ", ".join((b.get("fire_poi_names") or [])[:5])
     poi_types = ", ".join(b.get("fire_poi_types") or [])
@@ -346,13 +355,16 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/vworld/status":
             key, domain = vworld_service.load_vworld_config()
-            self._send_json({"configured": bool(key), "domain": domain})
+            self._send_json({"configured": bool(key), "domain": domain, "demo_place": None if key else vworld_service.DEMO_PLACE})
             return
 
         if path == "/api/vworld/search":
             q = (qs.get("q", [""])[0] or "").strip()
             if not q:
                 self._send_json({"items": []})
+                return
+            if not vworld_service.load_vworld_config()[0]:
+                self._send_json({"items": [vworld_service.DEMO_PLACE] if "조치원" in q else [], "notice": vworld_service.DEMO_NOTICE})
                 return
             try:
                 items = vworld_service.search_vworld_places(q, size=8)
@@ -381,7 +393,9 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 return
 
             try:
-                result = vworld_service.get_viewport_dataset(min_lon, min_lat, max_lon, max_lat)
+                has_key = bool(vworld_service.load_vworld_config()[0])
+                fetch = vworld_service.get_viewport_dataset if has_key else vworld_service.get_demo_dataset
+                result = fetch(min_lon, min_lat, max_lon, max_lat)
                 self._send_json(result)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=502)
@@ -452,7 +466,7 @@ def main(default_path: str = "") -> None:
 
     _, env_file = vworld_service.read_external_env()
     key, _ = vworld_service.load_vworld_config()
-    vworld_state = "활성화됨" if key else "미설정 (VWORLD_API_KEY 필요)"
+    vworld_state = "활성화됨" if key else "미설정 (저장된 조치원역 데모로 실행)"
     solar_key, _ = load_upstage_config()
     solar_state = "활성화됨" if solar_key else "미설정 (UPSTAGE_API_KEY 필요)"
 
