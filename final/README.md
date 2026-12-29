@@ -64,7 +64,7 @@ python3 server_lsh.py
 ## 3. 관련 최종 문서
 * **최종 보고서:** [`docs/최종_보고서.md`](docs/최종_보고서.md) · [`docs/최종_보고서.pdf`](docs/최종_보고서.pdf)
 * **발표자료:** [`docs/최종_발표자료.pptx`](docs/최종_발표자료.pptx) · [`docs/최종_발표자료.pdf`](docs/최종_발표자료.pdf)
-* **소개 영상 (4분 21초):** [`docs/최종_소개영상.mp4`](docs/최종_소개영상.mp4) · 자막 [`docs/최종_소개영상.srt`](docs/최종_소개영상.srt)
+* **소개 영상 (4분 42초):** [`docs/최종_소개영상.mp4`](docs/최종_소개영상.mp4) · 자막 [`docs/최종_소개영상.srt`](docs/최종_소개영상.srt)
 * **14주차 최종 보고서:** [`../week14/README.md`](../week14/README.md) · [`docs/Week14_팀_최종보고서.pdf`](docs/Week14_팀_최종보고서.pdf)
 * **초기 README 대비 최종 구현 차이점 보고서:** [`docs/초기_README_대비_최종구현_차이점_보고서.md`](docs/초기_README_대비_최종구현_차이점_보고서.md) · [`docs/초기_README_대비_최종구현_차이점_보고서.pdf`](docs/초기_README_대비_최종구현_차이점_보고서.pdf)
 * **측정법별 비교 보고서 (12월 21일 이전본, 현재 수치는 최종 보고서 기준):** [`METHOD_COMPARISON_REPORT.md`](METHOD_COMPARISON_REPORT.md)

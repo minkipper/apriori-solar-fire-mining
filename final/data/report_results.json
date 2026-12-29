@@ -244,7 +244,8 @@
     "single_best_condition": "구조(기둥벽):철골조",
     "single_top_tie_share": 0.1315,
     "large_loss_without_any_rule": 518,
-    "missed_but_matching_a_passed_pair": 340
+    "missed_but_matching_a_passed_pair": 340,
+    "missed_but_matching_only_a_rejected_pair": 63
   },
   "interaction": {
     "hit_rate_by_share": {
@@ -468,6 +469,16 @@
       },
       "auc": 0.7434,
       "large_losses_recovered": 340,
+      "recovered_in_top10": 0
+    },
+    "all_tested_pairs": {
+      "hit_rate_by_share": {
+        "2%": 0.3663,
+        "5%": 0.2731,
+        "10%": 0.2579
+      },
+      "auc": 0.7433,
+      "large_losses_recovered": 403,
       "recovered_in_top10": 0
     }
   },

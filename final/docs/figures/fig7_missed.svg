@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 254" role="img" aria-label="놓친 화재 중 518건은 걸린 규칙이 없다" font-family="Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif">
+<rect width="860" height="254" fill="#ffffff"/>
+<text x="24" y="34" font-size="20" font-weight="700" fill="#22303a">놓친 화재 중 518건은 걸린 규칙이 없다</text>
+<text x="24" y="60" font-size="13" fill="#6b6b6b">2024-2025년 대형 재산피해 3,793건을 상위 10%로 찾은 결과</text>
+<line x1="300" y1="84" x2="300" y2="234" stroke="#d9d9d9"/>
+<text x="288" y="108" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">찾음</text>
+<path d="M300 92h259.4q4 0 4 4v14q0 4 -4 4h-259.4z" fill="#9aa3a8"/>
+<text x="573.4" y="108" font-size="15" font-weight="400" fill="#22303a">약 1,281건</text>
+<text x="288" y="154" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">점수가 낮아 놓침</text>
+<path d="M300 138h406.0q4 0 4 4v14q0 4 -4 4h-406.0z" fill="#9aa3a8"/>
+<text x="720.0" y="154" font-size="15" font-weight="400" fill="#22303a">약 1,994건</text>
+<text x="288" y="200" font-size="15" text-anchor="end" font-weight="700" fill="#22303a">걸린 규칙이 없음</text>
+<path d="M300 184h102.5q4 0 4 4v14q0 4 -4 4h-102.5z" fill="#c4432f"/>
+<text x="416.5" y="200" font-size="15" font-weight="700" fill="#22303a">518건</text>
+</svg>

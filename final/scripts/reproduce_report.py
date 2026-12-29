@@ -175,10 +175,16 @@ def score_pair_and_single(rules: list[dict], train: list[dict], test: list[dict]
     return pair, single, [r["prop"] >= cut for r in test]
 
 
-def pair_vs_single(rules: list[dict], passed: list[dict], train: list[dict], test: list[dict], p95: float) -> dict:
+def pair_vs_single(
+    rules: list[dict], passed: list[dict], rejected: list[dict], train: list[dict], test: list[dict], p95: float
+) -> dict:
     pair, single, y = score_pair_and_single(rules, train, test, p95)
     lifts = vs.single_item_lifts(train, [r["prop"] >= p95 for r in train])
     missed = [r["basket"] for r, p, t in zip(test, pair, y, strict=True) if t and p == 0]
+
+    def matches(pool: list[dict], basket: set[str]) -> bool:
+        return any(basket.issuperset(q["items"]) for q in pool)
+
     return {
         "test_fires": len(test),
         "test_large_loss": sum(y),
@@ -187,36 +193,46 @@ def pair_vs_single(rules: list[dict], passed: list[dict], train: list[dict], tes
         # The single-condition baseline: everything in its top 10% is one large tie at the highest lift.
         "single_best_condition": max(lifts, key=lambda i: lifts[i]),
         "single_top_tie_share": round(sum(s == max(single) for s in single) / len(single), 4),
-        # Large losses no selected rule describes, and how many of them a tested-but-unselected pair would.
+        # Large losses no selected rule describes, split by why: trimmed after passing, rejected by the test, or never tested.
         "large_loss_without_any_rule": len(missed),
-        "missed_but_matching_a_passed_pair": sum(
-            any(q["items"][0] in b and q["items"][1] in b for q in passed) for b in missed
-        ),
+        "missed_but_matching_a_passed_pair": sum(matches(passed, b) for b in missed),
+        "missed_but_matching_only_a_rejected_pair": sum(matches(rejected, b) and not matches(passed, b) for b in missed),
     }
 
 
-def alternatives(rules: list[dict], passed: list[dict], train: list[dict], test: list[dict], p95: float) -> dict:
-    """Two neighbours of the pair score: a depth-4 decision tree, and every passed pair instead of the selected ones."""
+def alternatives(
+    rules: list[dict], passed: list[dict], rejected: list[dict], train: list[dict], test: list[dict], p95: float
+) -> dict:
+    """Neighbours of the pair score: a depth-4 decision tree, and the dropped pairs put back."""
     shares = (0.02, 0.05, 0.10)
     pair, _, y = score_pair_and_single(rules, train, test, p95)
-    every = [vs.pcy_points(r["basket"], passed, "max_lift", vs.PCY_LOG_COEF_LIFT) for r in test]
     tree, vocab = vs.train_tree([r["basket"] for r in train], [r["prop"] >= p95 for r in train], 4)
     scores = [predict(tree, r["basket"], vocab) for r in test]
-    recovered = [e for p, e, t in zip(pair, every, y, strict=True) if t and p == 0 and e > 0]
-    lowest_in_top10 = sorted(every, reverse=True)[int(len(every) * 0.10) - 1]
+    base = {"count_prop": sum(r["prop"] >= p95 for r in train), "count_cas": sum(r["cas"] > 0 for r in train)}
+    # The miner stores no lift for rejected pairs; same formula as for the passed ones.
+    with_lift = [
+        {**q, "max_lift": round(max(q[k] / q["total_fires"] / (n / len(train)) for k, n in base.items()), 2)} for q in rejected
+    ]
 
     def hits(s: list[float]) -> dict[str, float]:
         return {f"{k:.0%}": round(vs.top_share_hit_rate(s, y, k), 4) for k in shares}
 
-    return {
-        "tree_hit_rate_by_share": hits(scores),
-        "tree_minus_pair": paired_difference(scores, pair, y, shares),
-        "all_passed_pairs": {
+    def put_back(pool: list[dict]) -> dict:
+        every = [vs.pcy_points(r["basket"], pool, "max_lift", vs.PCY_LOG_COEF_LIFT) for r in test]
+        recovered = [e for p, e, t in zip(pair, every, y, strict=True) if t and p == 0 and e > 0]
+        lowest_in_top10 = sorted(every, reverse=True)[int(len(every) * 0.10) - 1]
+        return {
             "hit_rate_by_share": hits(every),
             "auc": round(vs.roc_auc(every, y), 4),
             "large_losses_recovered": len(recovered),
             "recovered_in_top10": sum(e >= lowest_in_top10 for e in recovered),
-        },
+        }
+
+    return {
+        "tree_hit_rate_by_share": hits(scores),
+        "tree_minus_pair": paired_difference(scores, pair, y, shares),
+        "all_passed_pairs": put_back(passed),
+        "all_tested_pairs": put_back(passed + with_lift),
     }
 
 
@@ -426,6 +442,15 @@ def draw(res: dict) -> None:
         [("본페로니 통과", st["passed_kept"] / st["passed_rules"], f"{st['passed_kept'] / st['passed_rules']:.1%} ({st['passed_kept']}/{st['passed_rules']})", True),
          ("본페로니 탈락", st["rejected_kept"] / st["rejected_rules"], f"{st['rejected_kept'] / st['rejected_rules']:.1%} ({st['rejected_kept']}/{st['rejected_rules']})", False)],
     )
+    pv = res["pair_vs_single"]
+    found = round(prop["pcy_lift"]["top10_hit_rate"] * pv["test_fires"] * 0.10)
+    no_rule = pv["large_loss_without_any_rule"]
+    low = pv["test_large_loss"] - found - no_rule
+    bar_chart(
+        "fig7_missed", f"놓친 화재 중 {no_rule}건은 걸린 규칙이 없다",
+        f"2024-2025년 대형 재산피해 {pv['test_large_loss']:,}건을 상위 10%로 찾은 결과",
+        [("찾음", found, f"약 {found:,}건", False), ("점수가 낮아 놓침", low, f"약 {low:,}건", False), ("걸린 규칙이 없음", no_rule, f"{no_rule}건", True)],
+    )
     auc = lambda label, key, on=False: (label, cas[key]["auc"] - 0.5, f"{cas[key]['auc']:.3f}", on)  # noqa: E731
     bar_chart(
         "fig4_casualty_auc", "인명피해는 재산피해와 따로 채점해야 한다",
@@ -464,9 +489,9 @@ def compute() -> dict:
     print("[3/5] 규칙의 미래 유지율")
     stability = rule_stability(info["passed_pool"], info["rejected_pool"], test, p95)
     print(f"[4/5] 조합과 단일 조건 비교 (부트스트랩 {BOOTSTRAP_REPS}회)")
-    comparison = pair_vs_single(rules, info["passed_pool"], train, test, p95)
+    comparison = pair_vs_single(rules, info["passed_pool"], info["rejected_pool"], train, test, p95)
     synergy = interaction(rules, train, test, p95)
-    neighbours = alternatives(rules, info["passed_pool"], train, test, p95)
+    neighbours = alternatives(rules, info["passed_pool"], info["rejected_pool"], train, test, p95)
     robustness = sensitivity(all_props, records)
     restricted = without_items(train, test, p95)
     print("[5/5] LSH 재현율")
