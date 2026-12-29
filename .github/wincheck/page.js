@@ -3,7 +3,7 @@ const {chromium}=require('playwright-core');const {spawn}=require('child_process
 try{sv=spawn('python',['server_lsh.py','--no-browser','--port','8040'],{cwd:path.join(__dirname,'..','..','final'),stdio:'ignore'});
 b=await chromium.launch({channel:'chrome'});
 for(const [kind,o] of [['PC',{viewport:{width:1440,height:900}}],['mobile',{viewport:{width:390,height:800},isMobile:true,hasTouch:true}]]){
-const c=await b.newContext({...o,timezoneId:'Asia/Seoul',locale:'ko-KR'});const p=await c.newPage();p.setDefaultTimeout(9000);const errs=[],ext=[];p.on('pageerror',e=>errs.push(e.message));p.on('console',m=>m.type()==='error'&&errs.push(m.text()));p.on('request',r=>{if(!r.url().startsWith('http://localhost:8040/'))ext.push(r.url())});
+const c=await b.newContext({...o,timezoneId:'Asia/Seoul',locale:'ko-KR'});const p=await c.newPage();p.setDefaultTimeout(9000);const errs=[],ext=[];p.on('pageerror',e=>errs.push(e.message));p.on('console',m=>m.type()==='error'&&errs.push(m.text()+' '+m.location().url));p.on('request',r=>{if(!r.url().startsWith('http://localhost:8040/'))ext.push(r.url())});
 for(let i=0;i<60;i++){try{await p.goto('http://localhost:8040/index_lsh.html');break}catch{await new Promise(r=>setTimeout(r,150))}}
 const t=Date.now();await p.waitForFunction(()=>performance.getEntriesByType('resource').some(e=>e.name.includes('/tile')));await p.waitForTimeout(2500);
 say(kind+' tiles',true,JSON.stringify(await p.evaluate(()=>performance.getEntriesByType('resource').filter(e=>e.name.includes('/tile')).map(e=>Math.round(e.responseEnd)))));

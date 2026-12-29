@@ -9,6 +9,7 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 12
+    env: { PYTHONIOENCODING: "cp949:replace" }  # 한국어 윈도우의 서버 창과 같은 글자 방식
     strategy:
       fail-fast: false
       matrix:
@@ -21,15 +22,16 @@ jobs:
       - name: 고장 시험 18가지
         shell: cmd
         run: |
-          chcp 949
           cd "새 폴더 (1)\final"
-          python tests\test_errors.py
+          python tests\test_errors.py > ..\.github\wincheck\out.txt 2>&1
+          set R=%errorlevel%
+          python -X utf8 -c "import os;os.environ.pop('PYTHONIOENCODING',0);import sys;sys.stdout.reconfigure(encoding='utf-8');print(open(r'..\.github\wincheck\out.txt',encoding='cp949',errors='replace').read())"
+          exit /b %R%
       - name: 실제로 켜서 확인
         if: always()
         shell: cmd
         run: |
-          chcp 949
-          python "새 폴더 (1)\.github\wincheck\check.py"
+          python -X utf8 "새 폴더 (1)\.github\wincheck\check.py"
       - name: 크롬으로 화면 확인
         if: always()
         shell: cmd

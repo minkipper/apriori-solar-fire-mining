@@ -4,7 +4,7 @@ from pathlib import Path
 
 FINAL = Path(__file__).resolve().parents[2] / "final"
 OUT = Path(__file__).resolve().parent / "out"; OUT.mkdir(exist_ok=True)
-sys.stdout.reconfigure(errors="replace")
+sys.stdout.reconfigure(encoding="utf-8")
 bad = []
 
 
