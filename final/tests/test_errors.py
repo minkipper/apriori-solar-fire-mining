@@ -77,7 +77,7 @@ class ServerCase(unittest.TestCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
-        for cache in (building_tiles._DONE, building_tiles._JOBS, vworld_service._STATION_CACHE, vworld_service._WEATHER_CACHE):
+        for cache in (building_tiles._DONE, building_tiles._JOBS, building_tiles._FAILED_AT, vworld_service._STATION_CACHE, vworld_service._WEATHER_CACHE):
             cache.clear()
         self.window = io.StringIO()  # 서버 창에 찍히는 글
         for redirect in (contextlib.redirect_stdout(self.window), contextlib.redirect_stderr(self.window)):
@@ -140,8 +140,10 @@ class Security(ServerCase):
         for site in ("cross-site", "same-site"):
             self.assertEqual(self.ask(FAR, Sec_Fetch_Site=site)[0], 403)
         self.assertEqual(self.ask(HOME, Host="evil.example")[0], 403)
+        for origin in ("https://evil.example", "null", f"http://localhost:{self.port + 1}"):
+            self.assertEqual(self.ask(FAR, Origin=origin)[0], 403)
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.ask(HOME, Sec_Fetch_Site="same-origin")[0], 200)
+        self.assertEqual(self.ask(HOME, Sec_Fetch_Site="same-origin", Origin=f"http://127.0.0.1:{self.port}")[0], 200)
 
     def test_private_files_are_hidden(self) -> None:
         """설정, 코드, 원본 자료는 주소를 알아도 받을 수 없다."""
@@ -214,6 +216,26 @@ class Failures(ServerCase):
         self.assertEqual(status, 200, text[:200])
         self.assertEqual([f["properties"]["name"] for f in json.loads(text)["features"]], ["시험 건물"])
 
+    def test_missing_shops_are_retried_later(self) -> None:
+        """가게 정보를 못 받은 칸은 지도를 움직일 때마다 다시 받지 않고, 시간이 지난 뒤에 다시 받는다."""
+        self.use_key()
+
+        def no_shops(url: str) -> Reply:
+            if "GetFeature" in url:
+                return vworld_ok(url)
+            raise TimeoutError("timed out")
+
+        self.internet = no_shops
+        self.assertEqual(self.ask(FAR + "&full=1")[0], 200)
+        first = len(self.calls)
+        self.assertFalse(json.loads(self.ask(FAR)[2])["stale"])
+        self.ask(FAR + "&full=1")
+        self.assertEqual(len(self.calls), first)
+        building_tiles._FAILED_AT[(12700, 4694)] -= building_tiles.RETRY_AFTER_SEC
+        self.assertTrue(json.loads(self.ask(FAR)[2])["stale"])
+        self.ask(FAR + "&full=1")
+        self.assertGreater(len(self.calls), first)
+
     def test_wrong_vworld_key_is_told(self) -> None:
         """키가 틀렸을 때 '검색 결과가 없습니다'로 보이지 않고 이유를 알려 준다."""
         self.use_key()
@@ -276,6 +298,46 @@ class Failures(ServerCase):
             json.dump([{"없는": "값"}], f, ensure_ascii=False)
         with mock.patch.object(bldg_hub_service, "_get_cache_dir", lambda: folder):
             self.assertIsNone(bldg_hub_service.get_dong_index("36110", "25021", ""))
+
+
+def square(size: float = 0.0002) -> dict[str, object]:
+    x, y = 127.29, 36.6
+    return {"type": "Polygon", "coordinates": [[[x, y], [x + size, y], [x + size, y + size], [x, y + size], [x, y]]]}
+
+
+class Data(unittest.TestCase):
+    """건물과 화재 자료를 다루는 규칙."""
+
+    def build(self, road: dict[str, str], info: list[dict[str, object]], hub: dict[str, object] | None = None) -> list[dict[str, object]]:
+        station = {"name": "시험센터", "lat": 36.6, "lon": 127.3, "address": ""}
+        with mock.patch.object(bldg_hub_service, "match_building_hub_record", lambda **_: hub):
+            features, _ = vworld_service.fuse_and_score_vworld_features([{"geometry": square(), "properties": road}], info, [station])
+        return [f["properties"] for f in features]
+
+    def test_same_building_is_drawn_once(self) -> None:
+        """건물이 옆 건물의 대장과 이어져도, 자기 도형이 한 번 더 들어가지 않는다."""
+        near = {"geometry": square(0.0003), "properties": {"useapr_day": "20000101", "strct_cd": "21", "usability": "01000"}}
+        twin = {"geometry": square(), "properties": {"bld_nm": "1동"}}
+        self.assertEqual(len(self.build({"buld_nm": "시험 건물"}, [near, twin])), 1)
+
+    def test_register_fills_missing_floors(self) -> None:
+        """브이월드의 층수가 "0"이면 건축물대장의 층수를 쓰고, 추정이라고 적지 않으며, 연면적도 그 층수로 다시 센다."""
+        b = self.build({"buld_nm": "시험 건물", "gro_flo_co": "0"}, [], {"grnd_flr": 5})[0]
+        self.assertEqual((b["floors"], b["has_real_floors"]), (5, True))
+        self.assertAlmostEqual(b["total_area_m2"], b["footprint_area_m2"] * 5, delta=0.5)
+
+    def test_old_district_codes(self) -> None:
+        """옛 연기군, 옛 청원군 건물은 지금 쓰는 법정동 코드로 건축물대장을 찾는다."""
+        for old, now in (("4473025021", ("36110", "25021")), ("4473032021", ("36110", "36021")), ("4371040030", ("43113", "25030")), ("1111010100", ("11110", "10100"))):
+            self.assertEqual(bldg_hub_service.dong_of(old + "100010001000000"), now)
+
+    def test_saved_map(self) -> None:
+        """함께 배포한 조치원읍 지도에는 같은 건물이 두 번 없고, 영어 대소문자나 쓰임으로도 찾을 수 있다."""
+        ids = [f["properties"]["id"] for t in building_tiles.home_tiles() for f in building_tiles._load(t)["features"]]
+        self.assertGreater(len(ids), 12_000)
+        self.assertEqual(len(ids), len(set(ids)))
+        for words in ("apt", "신흥리 창고"):
+            self.assertTrue(building_tiles.search_saved(words), words)
 
 
 if __name__ == "__main__":

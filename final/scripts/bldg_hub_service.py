@@ -29,10 +29,16 @@ IS_FROZEN = getattr(sys, "frozen", False)
 BLDG_HUB_URL = "https://apis.data.go.kr/1613000/BldRgstHubService/getBrTitleInfo"
 HTTP_HEADERS = {"User-Agent": "FireRiskMapBldgHub/1.0"}
 
-# 구 행정구역 코드 -> 현행 시군구 코드 매핑 (예: 구 충남 연기군 44730 -> 세종시 36110)
-OLD_SIGUNGU_REMAP: dict[str, str] = {
-    "44730": "36110",
-}
+# 도로명 건물에는 옛 연기군(44730), 옛 청원군(43710) 코드가 남아 있는데 건축물대장은 지금 코드로만 찾을 수 있다.
+# 면이 읍으로 바뀌면서 뒤쪽 번호까지 달라진 곳이 있어(서면 320 -> 연서면 360) 동 단위로 바꾼다.
+OLD_DONG_CODES: dict[str, str] = json.loads((ROOT_DIR / "data" / "old_dong_codes.json").read_text(encoding="utf-8"))["codes"]
+
+
+def dong_of(bd_mgt_sn: str) -> tuple[str, str]:
+    """건물관리번호의 앞 10자리를 지금 쓰는 (시군구, 법정동) 코드로 바꾼다."""
+    code = OLD_DONG_CODES.get(bd_mgt_sn[:10], bd_mgt_sn[:10])
+    return code[:5], code[5:]
+
 
 _MEM_LOCK = threading.Lock()
 _DONG_MEM_CACHE: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
@@ -316,8 +322,7 @@ def prefetch_dongs_for_spbd(
     for feat in spbd_raw:
         sn = str((feat.get("properties") or {}).get("bd_mgt_sn") or "").strip()
         if len(sn) >= 19 and sn[:10].isdigit():
-            sgg = OLD_SIGUNGU_REMAP.get(sn[:5], sn[:5])
-            dong_keys.add((sgg, sn[5:10]))
+            dong_keys.add(dong_of(sn))
 
     if not dong_keys:
         return {}, False, True
@@ -347,8 +352,7 @@ def match_building_hub_record(
     q_bld = _norm_text(bld_nm)
 
     if len(bd_mgt_sn) >= 19 and bd_mgt_sn[:19].isdigit():
-        sgg = OLD_SIGUNGU_REMAP.get(bd_mgt_sn[:5], bd_mgt_sn[:5])
-        bjd = bd_mgt_sn[5:10]
+        sgg, bjd = dong_of(bd_mgt_sn)
         idx = dong_indexes.get((sgg, bjd))
         if idx:
             daeji_cd = bd_mgt_sn[10]

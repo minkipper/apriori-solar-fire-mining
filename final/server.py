@@ -310,6 +310,11 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/api/") and self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
             self.send_error(403, "Cross-site request")
             return None
+        # 그 헤더를 안 보내는 브라우저(오래된 것, 다른 컴퓨터에서 http로 연 것)는 Origin으로 한 번 더 확인한다
+        origin = self.headers.get("Origin")
+        if origin and origin.split("//")[-1].lower() != (self.headers.get("Host") or "").strip().lower():
+            self.send_error(403, "Cross-site request")
+            return None
         return parsed
 
     def _read_json(self, max_bytes: int) -> dict[str, Any]:

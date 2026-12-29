@@ -554,9 +554,7 @@ class SimilarFireLSHIndex:
 
         prop_krw = rec[11]
         dth, inj = rec[12], rec[13]
-        cas_str = f"사망 {dth}명 · 부상 {inj}명" if (dth or inj) else (
-            f"사망 {dth}명" if dth else f"부상 {inj}명" if inj else "인명피해 없음"
-        )
+        cas_str = " · ".join(f"{name} {n}명" for name, n in (("사망", dth), ("부상", inj)) if n) or "인명피해 없음"
         region_str = f"{rec[2]} {rec[3]}".strip()
         center_str = " · ".join(x for x in (rec[4], rec[5]) if x)
         return {
