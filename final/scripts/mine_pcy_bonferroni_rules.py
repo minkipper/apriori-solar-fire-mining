@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 from collections import Counter
 from itertools import combinations
@@ -380,6 +381,37 @@ def derive_bonferroni_rules(
     return final_rules, info
 
 
+def place_item(basket: set[str] | list[str]) -> str | None:
+    return next((i for i in basket if i.startswith("장소중:")), None)
+
+
+def add_same_use_counts(
+    rules: list[dict[str, Any]], building_records: list[dict[str, Any]], p95_prop: float
+) -> dict[str, list[int]]:
+    """규칙마다 같은 용도 건물끼리의 [화재, 대형 재산피해] 건수를 by_use에 넣고, 용도별 전체 건수를 돌려준다.
+
+    전체 건물로 센 향상도는 공장 화재에 끌려 올라가 집에는 부풀려진다(시험 기간: 집에 말한 배수 1.9, 실제 1.4).
+    """
+    use_base: dict[str, list[int]] = {}
+    rule_sets = [frozenset(r["items"]) for r in rules]
+    for r in rules:
+        r["by_use"] = {}
+    for rec in building_records:
+        use = place_item(rec["basket"])
+        if use is None:
+            continue
+        big = int(rec["prop"] >= p95_prop)
+        base = use_base.setdefault(use, [0, 0])
+        base[0] += 1
+        base[1] += big
+        for rule, items in zip(rules, rule_sets):
+            if items <= rec["basket"]:
+                cell = rule["by_use"].setdefault(use, [0, 0])
+                cell[0] += 1
+                cell[1] += big
+    return use_base
+
+
 def mine_bonferroni_rules(alpha: float = 0.05) -> None:
     """PCY (k=2) 후보 쌍을 추출한 뒤 본페로니 보정 피셔 정확검정으로 검증된 규칙만 저장한다."""
     nfds_path = resolve_nfds_path()
@@ -389,6 +421,7 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
     p95_prop = p95_threshold([p for _, p in all_props])
     print(f"      전체 화재 {n_total_fires:,}건")
     final_rules, info = derive_bonferroni_rules(building_records, p95_prop, alpha)
+    use_base = add_same_use_counts(final_rules, building_records, p95_prop)
     n_building = info["n_building"]
     n_heavy_prop = info["n_heavy_prop"]
     n_heavy_cas = info["n_heavy_cas"]
@@ -463,13 +496,14 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
                 "rejected_from_unfiltered_rules": rejected_from_unfiltered[:14],
             },
             "rule_count": len(final_rules),
+            "use_base": use_base,
         },
         "rules": final_rules,
     }
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     RULES_BONF_OUT.write_text(
-        json.dumps(output, ensure_ascii=False, indent=2),
+        re.sub(r"\[\s+(\d+),\s+(\d+)\s+\]", r"[\1, \2]", json.dumps(output, ensure_ascii=False, indent=2)),
         encoding="utf-8",
     )
     print(f"[4/4] 저장 완료: {RULES_BONF_OUT} (최종 본페로니 검증 규칙 {len(final_rules)}개)")

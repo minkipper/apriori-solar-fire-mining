@@ -47,8 +47,30 @@
       "n_test_positive": 3793,
       "base_rate_test": 0.0764,
       "methods": {
+        "map_now": {
+          "label": "지도 규칙 점수 (현재: 재산피해 규칙만, 같은 용도끼리 비교)",
+          "auc": 0.7362,
+          "auc_ci95": [
+            0.7269,
+            0.7455
+          ],
+          "top10_hit_rate": 0.2635,
+          "top10_vs_base": 3.45,
+          "distinct_scores": 51
+        },
+        "map_now_weather": {
+          "label": "지도 규칙 점수 + 기상 보정 (넣지 않기로 함)",
+          "auc": 0.729,
+          "auc_ci95": [
+            0.7196,
+            0.7384
+          ],
+          "top10_hit_rate": 0.2557,
+          "top10_vs_base": 3.35,
+          "distinct_scores": 88
+        },
         "pcy_lift": {
-          "label": "지도 PCY 점수 (향상도 기준, 현재)",
+          "label": "이전 지도 PCY 점수 (두 피해 규칙을 섞음)",
           "auc": 0.7319,
           "auc_ci95": [
             0.7225,
@@ -59,7 +81,7 @@
           "distinct_scores": 34
         },
         "pcy_ratio": {
-          "label": "지도 PCY 점수 (비율 배수 기준, 12/18 main)",
+          "label": "이전 지도 PCY 점수 (비율 배수 기준, 12/18 main)",
           "auc": 0.7319,
           "auc_ci95": [
             0.7225,
@@ -81,7 +103,7 @@
           "distinct_scores": 30
         },
         "pcy_plus_weather": {
-          "label": "PCY 점수 + 기상 보정",
+          "label": "이전 지도 PCY 점수 + 기상 보정",
           "auc": 0.7259,
           "auc_ci95": [
             0.7165,
@@ -165,7 +187,7 @@
       "base_rate_test": 0.0577,
       "methods": {
         "pcy_lift": {
-          "label": "지도 PCY 점수 (향상도 기준, 현재)",
+          "label": "이전 지도 PCY 점수 (두 피해 규칙을 섞음)",
           "auc": 0.5424,
           "auc_ci95": [
             0.5313,
@@ -176,7 +198,7 @@
           "distinct_scores": 34
         },
         "pcy_ratio": {
-          "label": "지도 PCY 점수 (비율 배수 기준, 12/18 main)",
+          "label": "이전 지도 PCY 점수 (비율 배수 기준, 12/18 main)",
           "auc": 0.543,
           "auc_ci95": [
             0.5319,
@@ -198,7 +220,7 @@
           "distinct_scores": 18
         },
         "pcy_plus_weather": {
-          "label": "PCY 점수 + 기상 보정",
+          "label": "이전 지도 PCY 점수 + 기상 보정",
           "auc": 0.542,
           "auc_ci95": [
             0.5308,

@@ -1,7 +1,7 @@
 """조치원읍 및 전국 브이월드(V-World) 연동 건물 화재 위험도 평가 지도 웹 서버.
 
-- 정적 HTML/CSS/JS 및 GeoJSON 파일을 UTF-8과 CORS 헤더로 서빙
-- 서버 측 .env의 VWORLD_API_KEY를 안전하게 프록시하여 전국 건물(GIS건물통합정보), 장소/주소 검색, 공식 배경지도 타일 제공
+- 화면에 필요한 HTML/CSS/JS/JSON 파일만 골라서 내보낸다.
+- API 키는 .env에서 서버만 읽는다. 화면에는 건물, 주소 검색, 날씨, Solar의 결과만 보내고 키는 보내지 않는다.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import re
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,7 +21,7 @@ import webbrowser
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 IS_FROZEN = getattr(sys, "frozen", False)
 ROOT_DIR = Path(__file__).resolve().parent
@@ -30,16 +31,26 @@ if str(ROOT_DIR) not in sys.path:
 if str(BUNDLE_DIR) not in sys.path:
     sys.path.insert(0, str(BUNDLE_DIR))
 
-from scripts import vworld_service  # noqa: E402
+from scripts import building_tiles, vworld_service  # noqa: E402
 
 SOLAR_API_URL = "https://api.upstage.ai/v1/chat/completions"
+SOLAR_HTTP_MESSAGES = {
+    401: "UPSTAGE_API_KEY가 맞지 않습니다. .env의 값을 확인해 주세요.",
+    403: "이 UPSTAGE_API_KEY로는 Solar를 쓸 수 없습니다. 키의 권한을 확인해 주세요.",
+    429: "Solar 사용량 한도에 걸렸습니다. 조금 뒤에 다시 눌러 주세요.",
+}
+MAX_PROMPT_CHARS = 12_000  # 보통 2천 자 안팎. 잘못된 요청 하나가 Solar 사용량을 크게 쓰지 못하게 한다
 DEFAULT_SOLAR_MODELS = ("solar-pro4", "solar-pro3", "solar-pro2")
+
+
+class BadRequest(ValueError):
+    """화면이 보낸 내용이 잘못되어 400으로 답할 때."""
 
 
 def load_upstage_config() -> tuple[str, str]:
     """시스템 환경변수 또는 외부 .env 파일에서 UPSTAGE_API_KEY와 UPSTAGE_MODEL을 읽어온다."""
     env_vals, _ = vworld_service.read_external_env()
-    key = (os.environ.get("UPSTAGE_API_KEY") or env_vals.get("UPSTAGE_API_KEY") or "").strip()
+    key = vworld_service.load_key("UPSTAGE_API_KEY")
     model = (os.environ.get("UPSTAGE_MODEL") or env_vals.get("UPSTAGE_MODEL") or "").strip()
     return key, model
 
@@ -57,12 +68,8 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     return json.loads(cleaned)
 
 
-def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
-    """건물 분석 결과를 바탕으로 Upstage Solar 실시간 맞춤 예방 체크리스트를 생성한다."""
-    api_key, configured_model = load_upstage_config()
-    if not api_key or api_key.startswith("여기에"):
-        raise RuntimeError("UPSTAGE_API_KEY가 설정되어 있지 않습니다. (.env 또는 시스템 환경변수 확인)")
-
+def _checklist_prompt(payload: dict[str, Any]) -> str:
+    """화면에서 받은 건물 분석 결과를 Solar에게 보낼 글로 옮긴다."""
     b = payload.get("building") or {}
     ev = payload.get("evaluation") or {}
     env_ctx = payload.get("environment") or {}
@@ -95,7 +102,19 @@ def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
             )
         cases_block = "\n- 실제 과거 유사 화재 사례 (지역 이력 + MinHash·LSH 매칭):\n" + "\n".join(case_lines)
 
-    user_prompt = f"""다음 건물의 실시간 화재 위험도 분석 결과를 바탕으로, 건물 관리자·거주자·점검자가 지금 바로 실행할 수 있는 맞춤형 화재 예방 브리핑과 체크리스트를 작성해 주세요.
+    cas = payload.get("casualty") or {}
+    if cas.get("n"):
+        score_text = (
+            f"- 화면에 보이는 점수(인명피해): {cas.get('score', 0)}점 / 100점 ({cas.get('level', '-')})\n"
+            f"- 근거: 조건이 같은 과거 화재 {cas['n']:,}건 중 {cas.get('pos', 0):,}건에서 인명피해 (전체 건물 화재 평균의 {float(cas.get('lift') or 0):.1f}배)"
+        )
+    else:
+        score_text = (
+            f"- 화면에 보이는 점수(재산피해): {ev.get('dynamicScore', 0)}점 / 100점 ({ev.get('dynamicGrade', '-')})\n"
+            f"- 점수 구성: PCY(k=2) {ev.get('pcyBonus', 0)}/60점 + 물리·공간 {ev.get('spatialBase', 0)}/40점"
+        )
+
+    return f"""다음 건물의 실시간 화재 위험도 분석 결과를 바탕으로, 건물 관리자·거주자·점검자가 지금 바로 실행할 수 있는 맞춤형 화재 예방 브리핑과 체크리스트를 작성해 주세요.
 
 [건물 정보]
 - 건물명: {b.get('name') or '건물'} ({b.get('subdistrict') or '-'})
@@ -107,8 +126,7 @@ def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
 - 입점 화기 취급 업소(POI): {b.get('fire_poi_count', 0)}곳 ({poi_types or '없음'}{f' / 예: {poi_names}' if poi_names else ''})
 
 [위험도 분석 결과]
-- 종합 위험도: {ev.get('dynamicScore', 0)}점 / 100점 ({ev.get('dynamicGrade', '-')})
-- 점수 구성: PCY(k=2) {ev.get('pcyBonus', 0)}/60점 + 물리·공간 {ev.get('spatialBase', 0)}/40점 + 기상 보정 {ev.get('weatherDelta', 0)}점
+{score_text}
 - 물리·공간 취약 요인: {factors_text}
 - 현재 환경 조건: {env_ctx.get('time', '-')}, {env_ctx.get('season', '-')}, 습도 {env_ctx.get('humidity', '-')}%, 풍속 {env_ctx.get('wind', '-')} m/s
 - 발동된 PCY(k=2) 복합 위험 규칙:
@@ -128,12 +146,24 @@ def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
 - items는 중요도 순으로 정확히 4~5개 작성하고, priority는 반드시 "긴급", "중요", "권장" 중 하나만 사용하세요.
 - 추상적인 일반론 대신 위 건물 데이터(구조, 용도, 노후도, 입점 화기업소, 발동된 PCY 규칙, 기상)를 직접 근거로 언급하세요."""
 
+
+def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
+    """건물 분석 결과를 바탕으로 Upstage Solar 실시간 맞춤 예방 체크리스트를 생성한다."""
+    api_key, configured_model = load_upstage_config()
+    if not api_key:
+        raise RuntimeError("UPSTAGE_API_KEY가 설정되어 있지 않습니다. (.env 또는 시스템 환경변수 확인)")
+    try:
+        user_prompt = _checklist_prompt(payload)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise BadRequest("건물 정보의 형식이 올바르지 않습니다.") from exc
+    if len(user_prompt) > MAX_PROMPT_CHARS:
+        raise BadRequest("건물 정보가 너무 깁니다.")
+
     models_to_try = [configured_model] if configured_model else []
     for m in DEFAULT_SOLAR_MODELS:
         if m not in models_to_try:
             models_to_try.append(m)
 
-    last_err: Exception | None = None
     for model_name in models_to_try:
         req_body = json.dumps(
             {
@@ -164,81 +194,97 @@ def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
                 raw = json.loads(resp.read().decode("utf-8"))
             content = raw["choices"][0]["message"]["content"]
             parsed = _extract_json_object(content)
-            summary = str(parsed.get("summary") or "").strip()
-            items = parsed.get("items") or []
-            clean_items = []
-            for it in items[:5]:
-                if not isinstance(it, dict):
-                    continue
-                prio = str(it.get("priority") or "중요").strip()
-                if prio not in {"긴급", "중요", "권장"}:
-                    prio = "중요"
-                title = str(it.get("title") or "").strip()
-                detail = str(it.get("detail") or "").strip()
-                if title or detail:
-                    clean_items.append({"priority": prio, "title": title, "detail": detail})
-            if not summary and not clean_items:
-                raise RuntimeError("AI 응답 파싱 결과가 비어 있습니다.")
-            return {"summary": summary, "items": clean_items, "model": model_name}
+            items = parsed.get("items")
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="ignore")
-            last_err = RuntimeError(f"Solar API HTTP {exc.code}: {err_body[:180]}")
+            err_body = exc.read(2000).decode("utf-8", errors="ignore")
             if exc.code in (400, 404) and "model" in err_body.lower():
+                continue  # 이 키로는 쓸 수 없는 모델이면 다음 모델로
+            print(f"[Solar] HTTP {exc.code}: {vworld_service.mask_keys(err_body[:300])}", flush=True)
+            raise RuntimeError(SOLAR_HTTP_MESSAGES.get(exc.code, f"Solar가 답하지 못했습니다. (HTTP {exc.code})")) from exc
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError("Solar의 답변을 읽지 못했습니다. 다시 눌러 주세요.") from exc
+        except OSError as exc:
+            raise RuntimeError("Solar에 연결하지 못했습니다. 잠시 뒤에 다시 눌러 주세요.") from exc
+
+        clean_items = []
+        for it in items[:5] if isinstance(items, list) else []:
+            if not isinstance(it, dict):
                 continue
-            raise last_err
-        except Exception as exc:
-            last_err = exc
-            raise
+            prio = str(it.get("priority") or "중요").strip()
+            if prio not in {"긴급", "중요", "권장"}:
+                prio = "중요"
+            title = str(it.get("title") or "").strip()
+            detail = str(it.get("detail") or "").strip()
+            if title or detail:
+                clean_items.append({"priority": prio, "title": title, "detail": detail})
+        summary = str(parsed.get("summary") or "").strip()
+        if not summary and not clean_items:
+            raise RuntimeError("Solar의 답변이 비어 있습니다. 다시 눌러 주세요.")
+        return {"summary": summary, "items": clean_items, "model": model_name}
 
-    raise last_err or RuntimeError("Solar API 호출에 실패했습니다.")
-
-ALLOWED_WMTS_LAYERS = {
-    "Base": "png",
-    "white": "png",
-    "midnight": "png",
-    "Hybrid": "png",
-    "Satellite": "jpeg",
-}
+    raise RuntimeError("이 키로 쓸 수 있는 Solar 모델이 없습니다. .env의 UPSTAGE_MODEL을 확인해 주세요.")
 
 
 # 화면이 직접 받는 파일만 내보낸다. 그 밖의 파일(.env, 코드, 원본 CSV, 캐시, 폴더 목록)은 404.
 # 화면이 새 정적 파일을 받아야 하면 여기에 경로를 추가한다.
 PUBLIC_FILES = frozenset(
     {
-        "/index.html",
         "/index_lsh.html",
         "/report_lsh.html",
         "/static/app_lsh.js",
+        "/static/report_lsh.js",
         "/static/style.css",
+        "/static/leaflet/leaflet.css",
+        "/static/leaflet/leaflet.js",
         "/data/jochiwon_pcy_bonferroni_rules.json",
         "/data/casualty_tree.json",
     }
 )
 # 브라우저 주소창이나 다른 사이트가 이 서버를 다른 이름으로 부르는 것(DNS 리바인딩)을 막는다.
 ALLOWED_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "[::1]"})
+# 이 서버에서 받은 파일만 실행한다. 자료에 이상한 글이 섞여 들어와도 코드로 돌지 않고, 다른 사이트가 이 화면을 끼워 넣지 못한다.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+
+
+def _texts(value: Any, limit: int = 60) -> list[str]:
+    """화면에서 받은 목록이 정말 글자 목록인지 확인한다."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > limit or not all(isinstance(x, str) for x in value):
+        raise BadRequest("요청 내용의 형식이 올바르지 않습니다.")
+    return value
 
 
 class JochiwonRequestHandler(SimpleHTTPRequestHandler):
-    """GeoJSON MIME 타입, UTF-8 인코딩 및 브이월드 백엔드 프록시 엔드포인트를 지원하는 핸들러."""
+    """허용한 정적 파일과 /api 주소만 답하는 핸들러."""
 
+    server_version = "FireRiskMap"  # 파이썬 버전을 알려 주지 않는다
+    sys_version = ""
+    timeout = 30  # 연결만 해 놓고 아무것도 보내지 않는 상대를 계속 기다리지 않는다
     extensions_map = {
         **SimpleHTTPRequestHandler.extensions_map,
         ".html": "text/html; charset=utf-8",
         ".css": "text/css; charset=utf-8",
         ".js": "application/javascript; charset=utf-8",
         ".json": "application/json; charset=utf-8",
-        ".geojson": "application/geo+json; charset=utf-8",
     }
 
     def end_headers(self) -> None:
         # CORS 헤더를 보내지 않는다: 화면과 API가 같은 주소라 필요 없고,
         # "*"로 열어 두면 사용자가 방문한 아무 웹사이트가 이 서버의 응답을 읽을 수 있다.
         self.send_header("X-Content-Type-Options", "nosniff")
-        if not getattr(self, "_custom_cache", False):
-            self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+        self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
     def do_OPTIONS(self) -> None:
+        self.send_error(405, "Method Not Allowed")
+
+    def do_HEAD(self) -> None:
         self.send_error(405, "Method Not Allowed")
 
     def _host_allowed(self) -> bool:
@@ -249,67 +295,36 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
         hostname = host.rsplit(":", 1)[0] if not host.endswith("]") else host
         return hostname in ALLOWED_HOSTNAMES
 
-    def do_POST(self) -> None:
-        parsed = urllib.parse.urlparse(self.path)
+    def _open_path(self) -> urllib.parse.SplitResult | None:
+        """주소를 나누고, 받아도 되는 요청인지 확인한다. 안 되면 거절하는 답을 보내고 None."""
+        try:
+            parsed = urllib.parse.urlsplit(self.path)
+        except ValueError:
+            self.send_error(400, "Bad Request")
+            return None
         if not self._host_allowed():
             self.send_error(403, "Forbidden host")
-            return
-        # 다른 사이트가 사용자 몰래 보낸 요청(예: Solar API 사용량 소모)을 막는다.
-        # application/json 요청은 브라우저가 사전 확인을 거치는데, 이 서버는 CORS를 허용하지 않으므로 막힌다.
-        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-        if ctype != "application/json":
-            self._send_json({"error": "Content-Type은 application/json이어야 합니다."}, status=415)
-            return
-        if parsed.path == "/api/ai/checklist":
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-                if length <= 0 or length > 200_000:
-                    raise ValueError("요청 본문 크기가 올바르지 않습니다.")
-                raw_body = self.rfile.read(length).decode("utf-8")
-                payload = json.loads(raw_body)
-            except Exception as exc:
-                self._send_json({"error": f"잘못된 요청 형식: {exc}"}, status=400)
-                return
+            return None
+        # 다른 사이트가 <img> 같은 것으로 우리 API를 몰래 불러 키의 하루 사용량을 쓰는 것을 막는다.
+        # 요청을 보낸 곳은 브라우저가 이 헤더에 적는다. 주소창에 직접 친 경우는 none이다.
+        if parsed.path.startswith("/api/") and self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+            self.send_error(403, "Cross-site request")
+            return None
+        return parsed
 
-            try:
-                result = generate_solar_checklist(payload)
-                self._send_json(result)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, status=502)
-            return
-
-        if parsed.path == "/api/fires/similar":
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-                if length <= 0 or length > 100_000:
-                    raise ValueError("요청 본문 크기가 올바르지 않습니다.")
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            except Exception as exc:
-                self._send_json({"error": f"잘못된 요청 형식: {exc}"}, status=400)
-                return
-
-            try:
-                from scripts import similar_fire_lsh
-
-                idx = similar_fire_lsh.get_lsh_index()
-                result = idx.query(
-                    static_basket=payload.get("static_basket") or [],
-                    env_items=payload.get("env_items") or [],
-                    address=str(payload.get("address") or ""),
-                    subdistrict=str(payload.get("subdistrict") or ""),
-                    nearest_station=str(payload.get("nearest_fire_station") or ""),
-                    usage=str(payload.get("usage") or ""),
-                    building_name=str(payload.get("building_name") or ""),
-                    fire_poi_types=payload.get("fire_poi_types") or [],
-                    top_k=int(payload.get("top_k") or 3),
-                    prefer_casualty=bool(payload.get("prefer_casualty")),
-                )
-                self._send_json(result)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, status=500)
-            return
-
-        self._send_json({"error": "지원하지 않는 POST 경로입니다."}, status=404)
+    def _read_json(self, max_bytes: int) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= max_bytes:
+                raise BadRequest("요청 본문 크기가 올바르지 않습니다.")
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except BadRequest:
+            raise
+        except (ValueError, RecursionError) as exc:
+            raise BadRequest("요청이 올바른 JSON이 아닙니다.") from exc
+        if not isinstance(payload, dict):
+            raise BadRequest("요청 내용의 형식이 올바르지 않습니다.")
+        return payload
 
     def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -319,119 +334,119 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _answer(self, work: Callable[[], dict[str, Any]]) -> None:
+        """API 하나를 처리한다. 실패하면 화면에는 짧은 이유를, 서버 창에는 자세한 내용을 남긴다. 둘 다 키는 가린다."""
+        try:
+            result, status = work(), 200
+        except (ConnectionError, TimeoutError):  # 본문을 받다가 끊김
+            raise
+        except BadRequest as exc:
+            result, status = {"error": str(exc)}, 400
+        except building_tiles.MissingKeyError as exc:
+            result, status = {"error": str(exc), "no_key": True}, 503
+        except Exception as exc:
+            known = type(exc) is RuntimeError  # 우리 코드가 이유를 적어 던진 것
+            detail = f"{exc} / {exc.__cause__ or ''}" if known else traceback.format_exc()
+            print(f"[오류] {self.command} {self.path.split('?')[0]}: {vworld_service.mask_keys(detail)}", flush=True)
+            message = str(exc) if known else "처리하다 문제가 생겼습니다. 서버 창에 적힌 내용을 확인해 주세요."
+            result, status = {"error": vworld_service.mask_keys(message)}, 502 if known else 500
+        self._send_json(result, status)
+
+    def do_POST(self) -> None:
+        parsed = self._open_path()
+        if parsed is None:
+            return
+        # 다른 사이트가 사용자 몰래 보낸 요청(예: Solar API 사용량 소모)을 막는다.
+        # application/json 요청은 브라우저가 사전 확인을 거치는데, 이 서버는 CORS를 허용하지 않으므로 막힌다.
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            self._send_json({"error": "Content-Type은 application/json이어야 합니다."}, status=415)
+        elif parsed.path == "/api/ai/checklist":
+            self._answer(lambda: generate_solar_checklist(self._read_json(200_000)))
+        elif parsed.path == "/api/fires/similar":
+            self._answer(self._similar_fires)
+        else:
+            self._send_json({"error": "지원하지 않는 POST 경로입니다."}, status=404)
+
+    def _similar_fires(self) -> dict[str, Any]:
+        from scripts import similar_fire_lsh
+
+        payload = self._read_json(100_000)
+        top_k = payload.get("top_k", 3)
+        if not isinstance(top_k, int):
+            raise BadRequest("top_k는 숫자여야 합니다.")
+        question: dict[str, Any] = {
+            "nearest_station": str(payload.get("nearest_fire_station") or "")[:200],
+            "top_k": max(1, min(10, top_k)),
+            "prefer_casualty": bool(payload.get("prefer_casualty")),
+        }
+        for name in ("address", "subdistrict", "usage", "building_name"):
+            question[name] = str(payload.get(name) or "")[:200]
+        for name in ("static_basket", "env_items", "fire_poi_types"):
+            question[name] = _texts(payload.get(name))
+        return similar_fire_lsh.get_lsh_index().query(**question)
+
     def do_GET(self) -> None:
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
-        if not self._host_allowed():
-            self.send_error(403, "Forbidden host")
+        parsed = self._open_path()
+        if parsed is None:
             return
-        qs = urllib.parse.parse_qs(parsed.query)
-
-        if path == "/api/weather":
-            try:
-                lat = float((qs.get("lat", [""])[0] or "").strip())
-                lon = float((qs.get("lon", [""])[0] or "").strip())
-                if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-                    raise ValueError("위경도 범위를 벗어났습니다.")
-            except ValueError as exc:
-                self._send_json({"error": str(exc)}, status=400)
-                return
-
-            try:
-                weather = vworld_service.fetch_live_weather(lat, lon)
-                self._send_json(weather)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, status=502)
+        query = {k: v[0].strip() for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        api = {
+            "/api/weather": self._weather,
+            "/api/vworld/search": self._search,
+            "/api/buildings/tile": self._tile,
+        }.get(parsed.path)
+        if api:
+            self._answer(lambda: api(query))
             return
-
-        if path == "/api/vworld/status":
-            key, domain = vworld_service.load_vworld_config()
-            self._send_json({"configured": bool(key), "domain": domain})
-            return
-
-        if path == "/api/vworld/search":
-            q = (qs.get("q", [""])[0] or "").strip()
-            if not q:
-                self._send_json({"items": []})
-                return
-            try:
-                items = vworld_service.search_vworld_places(q, size=8)
-                self._send_json({"items": items})
-            except Exception as exc:
-                self._send_json({"error": str(exc), "items": []}, status=502)
-            return
-
-        if path == "/api/vworld/buildings":
-            raw_bbox = (qs.get("bbox", [""])[0] or "").strip()
-            try:
-                parts = [float(x) for x in raw_bbox.split(",")]
-                if len(parts) != 4:
-                    raise ValueError("bbox는 minLon,minLat,maxLon,maxLat 형식이어야 합니다.")
-                min_lon, min_lat, max_lon, max_lat = parts
-                if max_lon <= min_lon or max_lat <= min_lat:
-                    raise ValueError("유효하지 않은 bbox 범위입니다.")
-                if (max_lon - min_lon) > 0.065 or (max_lat - min_lat) > 0.055:
-                    self._send_json(
-                        {"error": "조회 영역이 너무 넓습니다. 지도를 조금 더 확대(줌 16 이상)해 주세요."},
-                        status=400,
-                    )
-                    return
-            except ValueError as exc:
-                self._send_json({"error": str(exc)}, status=400)
-                return
-
-            try:
-                result = vworld_service.get_viewport_dataset(min_lon, min_lat, max_lon, max_lat)
-                self._send_json(result)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, status=502)
-            return
-
-        if path.startswith("/api/vworld/wmts/"):
-            # /api/vworld/wmts/{layer}/{z}/{y}/{x}
-            segs = path.strip("/").split("/")
-            if len(segs) == 7:
-                _, _, _, layer, z_s, y_s, x_s = segs
-                x_clean = x_s.split(".")[0]
-                if layer in ALLOWED_WMTS_LAYERS and z_s.isdigit() and y_s.isdigit() and x_clean.isdigit():
-                    key, _ = vworld_service.load_vworld_config()
-                    if not key:
-                        self.send_error(503, "VWORLD_API_KEY not configured")
-                        return
-                    ext = ALLOWED_WMTS_LAYERS[layer]
-                    tile_url = f"https://api.vworld.kr/req/wmts/1.0.0/{key}/{layer}/{z_s}/{y_s}/{x_clean}.{ext}"
-                    try:
-                        req = urllib.request.Request(tile_url, headers={"User-Agent": "FireRiskMapVWorld/1.0"})
-                        with urllib.request.urlopen(req, timeout=10) as resp:
-                            data = resp.read()
-                            ctype = resp.headers.get("Content-Type") or f"image/{ext}"
-                        self._custom_cache = True
-                        self.send_response(200)
-                        self.send_header("Content-Type", ctype)
-                        self.send_header("Content-Length", str(len(data)))
-                        self.send_header("Cache-Control", "public, max-age=86400")
-                        self.end_headers()
-                        self.wfile.write(data)
-                        return
-                    except urllib.error.HTTPError as exc:
-                        self.send_error(exc.code, "Tile upstream error")
-                        return
-                    except Exception:
-                        self.send_error(502, "Tile fetch failed")
-                        return
-
-        if path == "/":
-            path = "/index.html" if (BUNDLE_DIR / "index.html").is_file() else "/index_lsh.html"
-
-        if path.startswith("/api/") or path not in PUBLIC_FILES:
+        path = "/index_lsh.html" if parsed.path == "/" else parsed.path
+        if path not in PUBLIC_FILES:
             self.send_error(404, "Not Found")
             return
-
         self.path = path
         super().do_GET()
 
-    def do_HEAD(self) -> None:
-        self.send_error(405, "Method Not Allowed")
+    def _weather(self, query: dict[str, str]) -> dict[str, Any]:
+        try:
+            lat, lon = float(query.get("lat", "")), float(query.get("lon", ""))
+        except ValueError:
+            raise BadRequest("위경도가 올바르지 않습니다.") from None
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            raise BadRequest("위경도 범위를 벗어났습니다.")
+        return vworld_service.fetch_live_weather(lat, lon)
+
+    def _search(self, query: dict[str, str]) -> dict[str, Any]:
+        q = query.get("q", "")[:100]
+        if not q:
+            return {"items": []}
+        if not building_tiles.has_key():
+            return {"items": building_tiles.search_saved(q)}
+        try:
+            return {"items": vworld_service.search_vworld_places(q, size=8)}
+        except RuntimeError:
+            saved = building_tiles.search_saved(q)  # 브이월드가 안 되면 저장해 둔 조치원읍에서라도 찾는다
+            if saved:
+                return {"items": saved}
+            raise
+
+    def _tile(self, query: dict[str, str]) -> dict[str, Any]:
+        try:
+            ix, iy = int(query.get("x", "")), int(query.get("y", ""))
+        except ValueError:
+            ix = iy = 0
+        if not (12400 <= ix <= 13200 and 4100 <= iy <= 4875):  # 우리나라를 덮는 범위
+            raise BadRequest("지도 칸 번호가 올바르지 않습니다.")
+        return building_tiles.get_tile(ix, iy, full=query.get("full") == "1", have=query.get("have", ""))
+
+
+class MapServer(ThreadingHTTPServer):
+    # 윈도우에서는 이 값이 켜져 있으면 같은 포트에 서버가 두 개 켜지고, 새로 켠 것 대신 예전 것이 답한다
+    allow_reuse_address = os.name != "nt"
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # 지도를 옮기면 브라우저가 앞의 요청을 끊는다. 받을 사람이 없을 뿐이므로 넘어간다
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            super().handle_error(request, client_address)
 
 
 def main(default_path: str = "") -> None:
@@ -451,8 +466,7 @@ def main(default_path: str = "") -> None:
     args = parser.parse_args()
 
     _, env_file = vworld_service.read_external_env()
-    key, _ = vworld_service.load_vworld_config()
-    vworld_state = "활성화됨" if key else "미설정 (VWORLD_API_KEY 필요)"
+    vworld_state = "활성화됨" if building_tiles.has_key() else "미설정 (저장해 둔 조치원읍만 볼 수 있음)"
     solar_key, _ = load_upstage_config()
     solar_state = "활성화됨" if solar_key else "미설정 (UPSTAGE_API_KEY 필요)"
 
@@ -462,10 +476,10 @@ def main(default_path: str = "") -> None:
 
     handler = partial(JochiwonRequestHandler, directory=str(BUNDLE_DIR))
     chosen_port = args.port
-    server: ThreadingHTTPServer | None = None
+    server: MapServer | None = None
     for candidate_port in range(args.port, args.port + 11):
         try:
-            server = ThreadingHTTPServer((args.host, candidate_port), handler)
+            server = MapServer((args.host, candidate_port), handler)
             chosen_port = candidate_port
             break
         except OSError:
@@ -485,6 +499,10 @@ def main(default_path: str = "") -> None:
     print(f"   - 브이월드 API  : {vworld_state}")
     print(f"   - Solar AI API  : {solar_state}")
     print(f"   - 소방청 6개년 원본 데이터 : {csv_state}")
+    if chosen_port != args.port:
+        print(f"   - 포트 {args.port}번은 이미 쓰는 중이라 {chosen_port}번으로 열었습니다. 예전 서버 창이 켜져 있으면 닫아 주세요.")
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print("   - 주의: 같은 네트워크의 다른 사람도 이 지도를 열고 내 API 키의 사용량을 쓸 수 있습니다.")
     print("   - 종료하려면 이 창을 닫거나 Ctrl+C를 누르세요.")
     print("=" * 68)
 
@@ -495,12 +513,14 @@ def main(default_path: str = "") -> None:
             daemon=True,
         ).start()
 
+    threading.Thread(target=building_tiles.save_home_area, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n서버를 종료합니다.")
     finally:
         server.server_close()
+        building_tiles.shutdown()
 
 
 if __name__ == "__main__":
