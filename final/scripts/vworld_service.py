@@ -13,6 +13,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -21,13 +22,22 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", ROOT_DIR)).resolve()
 ENV_PATH = ROOT_DIR / ".env"
-CURRENT_YEAR = 2026
+KST = timezone(timedelta(hours=9))
+CURRENT_YEAR = datetime.now(KST).year
+_SECRET_RE = re.compile(r"((?:serviceKey|api_key|key)=)[^&\s'\"]+|(/wmts/1\.0\.0/)[^/\s'\"]+", re.IGNORECASE)
+
+
+def redact_secrets(text: str) -> str:
+    """오류 메시지에 포함된 API 인증키(query param 또는 WMTS 경로)를 마스킹한다."""
+    return _SECRET_RE.sub(lambda m: f"{m.group(1) or m.group(2)}***", str(text))
 M_PER_DEG_LAT = 110968.0
 HTTP_HEADERS = {"User-Agent": "FireRiskMapVWorld/1.0"}
 
@@ -241,29 +251,41 @@ def fetch_live_weather(lat: float, lon: float) -> dict[str, Any]:
     )
     url = f"https://api.open-meteo.com/v1/forecast?{params}"
     data = _fetch_json(url, timeout=8, retries=1)
-    curr = data.get("current") or {}
+    curr = data.get("current")
+    if not isinstance(curr, dict) or not curr:
+        raise RuntimeError("실시간 기상 관측 응답(current)이 비어 있습니다.")
 
-    temp_c = round(float(curr.get("temperature_2m", 15.0)), 1)
-    humidity = int(round(float(curr.get("relative_humidity_2m", 50.0))))
-    humidity = max(0, min(100, humidity))
-    wind_ms = round(max(0.0, float(curr.get("wind_speed_10m", 2.0))), 1)
+    raw_temp = curr.get("temperature_2m")
+    raw_hum = curr.get("relative_humidity_2m")
+    raw_wind = curr.get("wind_speed_10m")
+    if raw_temp is None or raw_hum is None or raw_wind is None:
+        raise RuntimeError("실시간 기상 핵심 관측값(기온·습도·풍속)이 누락되었습니다.")
+    try:
+        temp_f = float(raw_temp)
+        hum_f = float(raw_hum)
+        wind_f = float(raw_wind)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("실시간 기상 관측값 형식이 올바르지 않습니다.") from exc
+    if not (math.isfinite(temp_f) and math.isfinite(hum_f) and math.isfinite(wind_f)):
+        raise RuntimeError("실시간 기상 관측값이 유한한 숫자가 아닙니다.")
+    if not (-60.0 <= temp_f <= 60.0 and 0.0 <= hum_f <= 100.0 and 0.0 <= wind_f <= 100.0):
+        raise RuntimeError("실시간 기상 관측값이 정상 범위를 벗어났습니다.")
+
+    temp_c = round(temp_f, 1)
+    humidity = max(0, min(100, int(round(hum_f))))
+    wind_ms = round(max(0.0, wind_f), 1)
     obs_str = str(curr.get("time") or "")
 
-    hour = 12
-    month = 4
+    now_kst = datetime.now(KST)
+    hour = now_kst.hour
+    month = now_kst.month
     try:
         # 형식: "YYYY-MM-DDTHH:MM"
         if len(obs_str) >= 13 and "T" in obs_str:
             month = int(obs_str[5:7])
             hour = int(obs_str[11:13])
-        else:
-            lt = time.localtime()
-            month = lt.tm_mon
-            hour = lt.tm_hour
     except ValueError:
-        lt = time.localtime()
-        month = lt.tm_mon
-        hour = lt.tm_hour
+        pass
 
     if hour < 6:
         time_item, time_label = "시간대:심야(00-06)", "심야"
@@ -336,11 +358,38 @@ def read_external_env() -> tuple[dict[str, str], Path | None]:
     return env_vals, env_file
 
 
+_PLACEHOLDER_PREFIXES = (
+    "your_",
+    "your-",
+    "여기에",
+    "발급받은",
+    "changeme",
+    "replace_me",
+    "replace-me",
+    "<your",
+)
+
+
+def clean_api_key(val: str | None) -> str:
+    """앞뒤 공백·따옴표를 제거하고 .env.example 플레이스홀더 값은 빈 문자열로 정규화한다."""
+    s = (val or "").strip().strip('"').strip("'").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if low in {"none", "null", "todo", "xxx", "api_key"} or any(low.startswith(p) for p in _PLACEHOLDER_PREFIXES):
+        return ""
+    return s
+
+
 def load_vworld_config() -> tuple[str, str]:
     """환경변수 또는 외부 .env 파일에서 브이월드 인증키와 도메인을 읽어온다."""
     env_vals, _ = read_external_env()
-    key = (os.environ.get("VWORLD_API_KEY") or env_vals.get("VWORLD_API_KEY", "")).strip()
-    domain = (os.environ.get("VWORLD_DOMAIN") or env_vals.get("VWORLD_DOMAIN", "http://localhost:8000")).strip()
+    key = clean_api_key(os.environ.get("VWORLD_API_KEY")) or clean_api_key(env_vals.get("VWORLD_API_KEY"))
+    domain = (
+        (os.environ.get("VWORLD_DOMAIN") or "").strip()
+        or (env_vals.get("VWORLD_DOMAIN") or "").strip()
+        or "http://localhost:8000"
+    )
     return key, domain
 
 
@@ -355,7 +404,7 @@ def _fetch_json(url: str, timeout: int = 18, retries: int = 2) -> dict[str, Any]
             last_err = exc
             if attempt < retries:
                 time.sleep(0.7 * attempt)
-    raise RuntimeError(f"V-World 요청 실패: {last_err}")
+    raise RuntimeError(f"외부 API 요청 실패: {redact_secrets(str(last_err))}")
 
 
 def to_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -365,6 +414,8 @@ def to_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 def _ring_centroid_and_area(ring: list[list[float]]) -> tuple[float, float, float]:
+    if not ring:
+        return 0.0, 0.0, 0.0
     if len(ring) < 3:
         return ring[0][1], ring[0][0], 25.0
     lon0, lat0 = ring[0][0], ring[0][1]
@@ -395,8 +446,28 @@ def _ring_centroid_and_area(ring: list[list[float]]) -> tuple[float, float, floa
     return c_lat, c_lon, area
 
 
+def _polygon_centroid_and_net_area(rings: list[list[list[float]]]) -> tuple[float, float, float]:
+    """외곽 링 면적에서 중정(내부 구멍 링) 면적을 차감한 순 바닥면적과 무게중심을 반환한다."""
+    o_lat, o_lon, o_area = _ring_centroid_and_area(rings[0])
+    if len(rings) <= 1:
+        return o_lat, o_lon, o_area
+    net_area = o_area
+    w_lat = o_lat * o_area
+    w_lon = o_lon * o_area
+    for hole in rings[1:]:
+        if len(hole) < 4:
+            continue
+        h_lat, h_lon, h_area = _ring_centroid_and_area(hole)
+        net_area -= h_area
+        w_lat -= h_lat * h_area
+        w_lon -= h_lon * h_area
+    if net_area < 1.0:
+        return o_lat, o_lon, max(1.0, o_area)
+    return w_lat / net_area, w_lon / net_area, net_area
+
+
 def round_geometry_and_metrics(geom: dict[str, Any]) -> tuple[dict[str, Any] | None, float, float, float]:
-    """Polygon/MultiPolygon 좌표를 소수점 7자리로 정리하고 중심점(lat, lon)과 바닥면적(m2)을 반환한다."""
+    """Polygon/MultiPolygon 좌표를 소수점 7자리로 정리하고 중심점(lat, lon)과 순 바닥면적(m2)을 반환한다."""
     gtype = geom.get("type")
     coords = geom.get("coordinates")
     if not coords:
@@ -412,7 +483,7 @@ def round_geometry_and_metrics(geom: dict[str, Any]) -> tuple[dict[str, Any] | N
         rings = [round_ring(r) for r in coords if len(r) >= 3]
         if not rings or len(rings[0]) < 4:
             return None, 0.0, 0.0, 0.0
-        c_lat, c_lon, area = _ring_centroid_and_area(rings[0])
+        c_lat, c_lon, area = _polygon_centroid_and_net_area(rings)
         return {"type": "Polygon", "coordinates": rings}, c_lat, c_lon, area
 
     if gtype == "MultiPolygon":
@@ -425,7 +496,7 @@ def round_geometry_and_metrics(geom: dict[str, Any]) -> tuple[dict[str, Any] | N
             if not rings or len(rings[0]) < 4:
                 continue
             polys.append(rings)
-            rlat, rlon, rarea = _ring_centroid_and_area(rings[0])
+            rlat, rlon, rarea = _polygon_centroid_and_net_area(rings)
             total_area += rarea
             w_lat += rlat * rarea
             w_lon += rlon * rarea
@@ -458,6 +529,60 @@ def _deterministic_rng(seed_key: str) -> random.Random:
     return random.Random(int(digest[:16], 16))
 
 
+def _canonical_ring(ring: list[list[float]]) -> tuple[tuple[float, float], ...]:
+    pts = [(round(float(p[0]), 7), round(float(p[1]), 7)) for p in ring if len(p) >= 2]
+    if len(pts) >= 2 and pts[0] == pts[-1]:
+        pts = pts[:-1]
+    if not pts:
+        return ()
+
+    def _rotate_min(seq: list[tuple[float, float]]) -> tuple[tuple[float, float], ...]:
+        n = len(seq)
+        min_pt = min(seq)
+        candidates = [tuple(seq[i:] + seq[:i]) for i, pt in enumerate(seq) if pt == min_pt]
+        return min(candidates)
+
+    fwd = _rotate_min(pts)
+    rev = _rotate_min(list(reversed(pts)))
+    return fwd if fwd <= rev else rev
+
+
+def canonical_geometry_key(geom_obj: dict[str, Any]) -> str:
+    """시작 꼭짓점 회전·방향(시계/반시계)·MultiPolygon 순서에 무관한 정규화 도형 키를 생성한다."""
+    gtype = geom_obj.get("type")
+    coords = geom_obj.get("coordinates") or []
+    if gtype == "Polygon":
+        if not coords:
+            return "Polygon:[]"
+        outer = _canonical_ring(coords[0])
+        holes = sorted(_canonical_ring(h) for h in coords[1:])
+        return json.dumps(["Polygon", outer, holes], separators=(",", ":"))
+    if gtype == "MultiPolygon":
+        polys = []
+        for poly in coords:
+            if not poly:
+                continue
+            outer = _canonical_ring(poly[0])
+            holes = sorted(_canonical_ring(h) for h in poly[1:])
+            polys.append((outer, holes))
+        polys.sort()
+        return json.dumps(["MultiPolygon", polys], separators=(",", ":"))
+    return json.dumps(geom_obj, sort_keys=True, separators=(",", ":"))
+
+
+def _dedup_feature_key(feat: dict[str, Any]) -> str:
+    fid = str(feat.get("id") or "").strip()
+    if fid:
+        return f"id:{fid}"
+    return "raw:" + hashlib.md5(
+        json.dumps(
+            {"g": feat.get("geometry"), "p": feat.get("properties")},
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
 def _fetch_data_layer_bbox_checked(
     layer: str,
     bbox_str: str,
@@ -465,8 +590,13 @@ def _fetch_data_layer_bbox_checked(
     domain: str,
     max_pages: int = 4,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """V-World 2D Data API에서 피처 목록을 수집하며, max_pages 초과 시 ([], True)를 반환한다."""
+    """V-World 2D Data API에서 피처 목록을 수집하며, max_pages 초과 시 ([], True), 페이지 누락·반복 시 예외를 발생시킨다."""
     features: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    raw_count = 0
+    expected_total: int | None = None
+    expected_pages: int | None = None
+
     for page in range(1, max_pages + 1):
         params = {
             "service": "data",
@@ -485,7 +615,9 @@ def _fetch_data_layer_bbox_checked(
         resp = data.get("response", {})
         status = resp.get("status")
         if status == "NOT_FOUND":
-            break
+            if page == 1:
+                break
+            raise RuntimeError(f"V-World {layer} 페이지 {page} 응답 누락 (기대 {expected_pages}페이지)")
         if status != "OK":
             err_msg = resp.get("error", {}).get("text", status)
             if "유효한 범위" in str(err_msg) or "10km" in str(err_msg):
@@ -495,11 +627,36 @@ def _fetch_data_layer_bbox_checked(
         total_pages = int(resp.get("page", {}).get("total", "1") or "1")
         if total_pages > max_pages:
             return [], True
+        if expected_pages is None:
+            expected_pages = total_pages
+        rec_total_raw = (resp.get("record") or {}).get("total")
+        if rec_total_raw is not None and expected_total is None:
+            try:
+                expected_total = int(rec_total_raw)
+            except (TypeError, ValueError):
+                expected_total = None
 
         batch = resp.get("result", {}).get("featureCollection", {}).get("features", [])
-        features.extend(batch)
-        if page >= total_pages or len(batch) < 1000:
+        if not batch:
+            if page == 1:
+                break
+            raise RuntimeError(f"V-World {layer} 페이지 {page}가 비어 있습니다 (기대 {expected_pages}페이지)")
+
+        raw_count += len(batch)
+        added = 0
+        for feat in batch:
+            fk = _dedup_feature_key(feat)
+            if fk not in seen_keys:
+                seen_keys.add(fk)
+                features.append(feat)
+                added += 1
+        if added == 0:
+            raise RuntimeError(f"V-World {layer} 페이지 {page}에 중복 피처만 반복 반환되었습니다.")
+        if page >= total_pages:
             break
+
+    if expected_total is not None and expected_total > 0 and raw_count != expected_total:
+        raise RuntimeError(f"V-World {layer} 페이징 건수 불일치: 기대 {expected_total}건, 실제 수신 {raw_count}건")
     return features, False
 
 
@@ -511,38 +668,8 @@ def _fetch_data_layer_bbox(
     max_pages: int = 4,
 ) -> list[dict[str, Any]]:
     """하위 호환용 래퍼: max_pages 범위 내에서 피처 목록을 수집한다."""
-    features: list[dict[str, Any]] = []
-    for page in range(1, max_pages + 1):
-        params = {
-            "service": "data",
-            "request": "GetFeature",
-            "data": layer,
-            "key": key,
-            "domain": domain,
-            "geomFilter": f"BOX({bbox_str})",
-            "size": "1000",
-            "page": str(page),
-            "crs": "EPSG:4326",
-            "format": "json",
-        }
-        url = "https://api.vworld.kr/req/data?" + urllib.parse.urlencode(params)
-        data = _fetch_json(url, timeout=20, retries=2)
-        resp = data.get("response", {})
-        status = resp.get("status")
-        if status == "NOT_FOUND":
-            break
-        if status != "OK":
-            err_msg = resp.get("error", {}).get("text", status)
-            if "유효한 범위" in str(err_msg) or "10km" in str(err_msg):
-                return [], True
-            raise RuntimeError(f"V-World {layer} 오류: {err_msg}")
-
-        batch = resp.get("result", {}).get("featureCollection", {}).get("features", [])
-        features.extend(batch)
-        total_pages = int(resp.get("page", {}).get("total", "1") or "1")
-        if page >= total_pages or len(batch) < 1000:
-            break
-    return features
+    features, truncated = _fetch_data_layer_bbox_checked(layer, bbox_str, key, domain, max_pages=max_pages)
+    return [] if truncated else features
 
 
 def fetch_layer_tiled(
@@ -732,20 +859,12 @@ def fetch_nearby_fire_stations(
                 "source": "브이월드 POI 실측",
             })
 
-    if not stations:
-        stations.append({
-            "name": "관할 119안전센터",
-            "type": "119안전센터",
-            "lat": round(q_lat + 0.006, 6),
-            "lon": round(q_lon - 0.006, 6),
-            "address": "인근 관할 소방거점",
-            "source": "광역 기본 거점",
-        })
-
-    with _CACHE_LOCK:
-        _STATION_CACHE[cache_key] = stations
-        if len(_STATION_CACHE) > MAX_CACHE_ENTRIES:
-            _STATION_CACHE.popitem(last=False)
+    # 실측 소방거점이 조회되지 않았을 때 임의 좌표의 가상 소방서를 생성하지 않는다(거리 미확인 처리).
+    if stations:
+        with _CACHE_LOCK:
+            _STATION_CACHE[cache_key] = stations
+            if len(_STATION_CACHE) > MAX_CACHE_ENTRIES:
+                _STATION_CACHE.popitem(last=False)
     return stations
 
 
@@ -774,22 +893,26 @@ def synthesize_hydrants_for_bbox(
     return hydrants
 
 
-def _extract_outer_pts(geom: dict[str, Any]) -> list[tuple[float, float]]:
-    """GeoJSON Polygon/MultiPolygon에서 외곽 링 좌표 목록 (lon, lat)을 추출한다."""
+def _extract_outer_rings(geom: dict[str, Any]) -> list[list[tuple[float, float]]]:
+    """GeoJSON Polygon/MultiPolygon에서 각 폴리곤의 외곽 링을 분리된 목록으로 추출한다(유령 간선 방지)."""
     gtype = geom.get("type")
     coords = geom.get("coordinates") or []
-    pts: list[tuple[float, float]] = []
-    if gtype == "Polygon" and coords:
-        for c in coords[0]:
-            if len(c) >= 2:
-                pts.append((float(c[0]), float(c[1])))
+    rings: list[list[tuple[float, float]]] = []
+    if gtype == "Polygon" and coords and coords[0]:
+        pts = [(float(c[0]), float(c[1])) for c in coords[0] if len(c) >= 2]
+        if len(pts) >= 2 and pts[0] == pts[-1]:
+            pts = pts[:-1]
+        if pts:
+            rings.append(pts)
     elif gtype == "MultiPolygon":
         for poly in coords:
             if poly and poly[0]:
-                for c in poly[0]:
-                    if len(c) >= 2:
-                        pts.append((float(c[0]), float(c[1])))
-    return pts
+                pts = [(float(c[0]), float(c[1])) for c in poly[0] if len(c) >= 2]
+                if len(pts) >= 2 and pts[0] == pts[-1]:
+                    pts = pts[:-1]
+                if pts:
+                    rings.append(pts)
+    return rings
 
 
 def _point_to_seg_dist_sq(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
@@ -800,6 +923,93 @@ def _point_to_seg_dist_sq(px: float, py: float, ax: float, ay: float, bx: float,
     t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / denom))
     proj_x, proj_y = ax + t * dx, ay + t * dy
     return (px - proj_x) ** 2 + (py - proj_y) ** 2
+
+
+def _segments_intersect(
+    ax: float, ay: float, bx: float, by: float, cx: float, cy: float, dx: float, dy: float
+) -> bool:
+    def _orient(px: float, py: float, qx: float, qy: float, rx: float, ry: float) -> float:
+        return (qx - px) * (ry - py) - (qy - py) * (rx - px)
+
+    def _on_seg(px: float, py: float, qx: float, qy: float, rx: float, ry: float) -> bool:
+        return min(px, rx) - 1e-9 <= qx <= max(px, rx) + 1e-9 and min(py, ry) - 1e-9 <= qy <= max(py, ry) + 1e-9
+
+    o1 = _orient(ax, ay, bx, by, cx, cy)
+    o2 = _orient(ax, ay, bx, by, dx, dy)
+    o3 = _orient(cx, cy, dx, dy, ax, ay)
+    o4 = _orient(cx, cy, dx, dy, bx, by)
+    if (o1 > 0) != (o2 > 0) and (o3 > 0) != (o4 > 0):
+        return True
+    if abs(o1) <= 1e-9 and _on_seg(ax, ay, cx, cy, bx, by):
+        return True
+    if abs(o2) <= 1e-9 and _on_seg(ax, ay, dx, dy, bx, by):
+        return True
+    if abs(o3) <= 1e-9 and _on_seg(cx, cy, ax, ay, dx, dy):
+        return True
+    if abs(o4) <= 1e-9 and _on_seg(cx, cy, bx, by, dx, dy):
+        return True
+    return False
+
+
+def _point_in_ring_xy(px: float, py: float, ring: list[tuple[float, float]]) -> bool:
+    if len(ring) < 3:
+        return False
+    inside = False
+    j = len(ring) - 1
+    for i in range(len(ring)):
+        xi, yi = ring[i]
+        xj, yj = ring[j]
+        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / ((yj - yi) if abs(yj - yi) > 1e-12 else 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _rings_within_radius(
+    rings_a: list[list[tuple[float, float]]],
+    rings_b: list[list[tuple[float, float]]],
+    rad_sq: float,
+) -> bool:
+    for ra in rings_a:
+        na = len(ra)
+        for rb in rings_b:
+            nb = len(rb)
+            # 1) 양방향 꼭짓점-선분 최단거리
+            for px, py in ra:
+                if nb == 1:
+                    if (px - rb[0][0]) ** 2 + (py - rb[0][1]) ** 2 <= rad_sq:
+                        return True
+                else:
+                    for k in range(nb):
+                        ax, ay = rb[k]
+                        bx, by = rb[(k + 1) % nb]
+                        if _point_to_seg_dist_sq(px, py, ax, ay, bx, by) <= rad_sq:
+                            return True
+            for px, py in rb:
+                if na == 1:
+                    if (px - ra[0][0]) ** 2 + (py - ra[0][1]) ** 2 <= rad_sq:
+                        return True
+                else:
+                    for k in range(na):
+                        ax, ay = ra[k]
+                        bx, by = ra[(k + 1) % na]
+                        if _point_to_seg_dist_sq(px, py, ax, ay, bx, by) <= rad_sq:
+                            return True
+            # 2) 교차 또는 포함(중첩·중정 내부 건물) 판정
+            if na >= 2 and nb >= 2:
+                for i in range(na):
+                    ax, ay = ra[i]
+                    bx, by = ra[(i + 1) % na]
+                    for j in range(nb):
+                        cx, cy = rb[j]
+                        dx, dy = rb[(j + 1) % nb]
+                        if _segments_intersect(ax, ay, bx, by, cx, cy, dx, dy):
+                            return True
+            if na >= 1 and nb >= 3 and _point_in_ring_xy(ra[0][0], ra[0][1], rb):
+                return True
+            if nb >= 1 and na >= 3 and _point_in_ring_xy(rb[0][0], rb[0][1], ra):
+                return True
+    return False
 
 
 def compute_polygon_neighbor_counts(
@@ -819,22 +1029,22 @@ def compute_polygon_neighbor_counts(
     rad_sq = radius_m * radius_m
 
     bboxes: list[tuple[float, float, float, float]] = []
-    local_rings: list[list[tuple[float, float]]] = []
+    local_ring_groups: list[list[list[tuple[float, float]]]] = []
     grid: dict[tuple[int, int], list[int]] = {}
 
     for idx, rec in enumerate(records):
-        pts = _extract_outer_pts(rec.get("geom") or {})
-        if not pts:
-            pts = [(rec["lon"], rec["lat"])]
-        lons = [p[0] for p in pts]
-        lats = [p[1] for p in pts]
+        rings = _extract_outer_rings(rec.get("geom") or {})
+        if not rings:
+            rings = [[(rec["lon"], rec["lat"])]]
+        lons = [p[0] for ring in rings for p in ring]
+        lats = [p[1] for ring in rings for p in ring]
         min_x, max_x = min(lons), max(lons)
         min_y, max_y = min(lats), max(lats)
         bboxes.append((min_x, min_y, max_x, max_y))
-        local_rings.append([(x * m_per_lon, y * M_PER_DEG_LAT) for x, y in pts])
+        local_ring_groups.append([[(x * m_per_lon, y * M_PER_DEG_LAT) for x, y in ring] for ring in rings])
 
-        gx0, gx1 = int((min_x - pad_lon) / cell_deg_lon), int((max_x + pad_lon) / cell_deg_lon)
-        gy0, gy1 = int((min_y - pad_lat) / cell_deg_lat), int((max_y + pad_lat) / cell_deg_lat)
+        gx0, gx1 = math.floor((min_x - pad_lon) / cell_deg_lon), math.floor((max_x + pad_lon) / cell_deg_lon)
+        gy0, gy1 = math.floor((min_y - pad_lat) / cell_deg_lat), math.floor((max_y + pad_lat) / cell_deg_lat)
         for gx in range(gx0, gx1 + 1):
             for gy in range(gy0, gy1 + 1):
                 grid.setdefault((gx, gy), []).append(idx)
@@ -843,8 +1053,8 @@ def compute_polygon_neighbor_counts(
     checked_pairs: dict[tuple[int, int], bool] = {}
     for idx in range(n):
         min_x, min_y, max_x, max_y = bboxes[idx]
-        gx0, gx1 = int((min_x - pad_lon) / cell_deg_lon), int((max_x + pad_lon) / cell_deg_lon)
-        gy0, gy1 = int((min_y - pad_lat) / cell_deg_lat), int((max_y + pad_lat) / cell_deg_lat)
+        gx0, gx1 = math.floor((min_x - pad_lon) / cell_deg_lon), math.floor((max_x + pad_lon) / cell_deg_lon)
+        gy0, gy1 = math.floor((min_y - pad_lat) / cell_deg_lat), math.floor((max_y + pad_lat) / cell_deg_lat)
         cand_set: set[int] = set()
         for gx in range(gx0, gx1 + 1):
             for gy in range(gy0, gy1 + 1):
@@ -852,7 +1062,7 @@ def compute_polygon_neighbor_counts(
         cand_set.discard(idx)
 
         cnt = 0
-        ring_a = local_rings[idx]
+        rings_a = local_ring_groups[idx]
         for other in cand_set:
             pair = (idx, other) if idx < other else (other, idx)
             cached = checked_pairs.get(pair)
@@ -870,28 +1080,7 @@ def compute_polygon_neighbor_counts(
                 checked_pairs[pair] = False
                 continue
 
-            ring_b = local_rings[other]
-            close = False
-            # 양방향 꼭짓점-선분 최단거리 검사
-            for px, py in ring_a:
-                for k in range(len(ring_b)):
-                    ax, ay = ring_b[k]
-                    bx, by = ring_b[(k + 1) % len(ring_b)]
-                    if _point_to_seg_dist_sq(px, py, ax, ay, bx, by) <= rad_sq:
-                        close = True
-                        break
-                if close:
-                    break
-            if not close:
-                for px, py in ring_b:
-                    for k in range(len(ring_a)):
-                        ax, ay = ring_a[k]
-                        bx, by = ring_a[(k + 1) % len(ring_a)]
-                        if _point_to_seg_dist_sq(px, py, ax, ay, bx, by) <= rad_sq:
-                            close = True
-                            break
-                    if close:
-                        break
+            close = _rings_within_radius(rings_a, local_ring_groups[other], rad_sq)
             checked_pairs[pair] = close
             if close:
                 cnt += 1
@@ -910,11 +1099,11 @@ def compute_neighbor_counts(
     cell_lon = radius_m / (111320.0 * max(0.2, math.cos(math.radians(ref_lat))))
     grid: dict[tuple[int, int], list[int]] = {}
     for idx, (lat, lon) in enumerate(centroids):
-        grid.setdefault((int(lat / cell_lat), int(lon / cell_lon)), []).append(idx)
+        grid.setdefault((math.floor(lat / cell_lat), math.floor(lon / cell_lon)), []).append(idx)
 
     counts = [0] * len(centroids)
     for idx, (lat, lon) in enumerate(centroids):
-        gx, gy = int(lat / cell_lat), int(lon / cell_lon)
+        gx, gy = math.floor(lat / cell_lat), math.floor(lon / cell_lon)
         cnt = 0
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
@@ -925,8 +1114,8 @@ def compute_neighbor_counts(
     return counts
 
 
-def _parse_built_year(useapr_day: str) -> int | None:
-    s = (useapr_day or "").strip()
+def _parse_built_year(useapr_day: Any) -> int | None:
+    s = str(useapr_day or "").strip()
     if len(s) >= 4 and s[:4].isdigit():
         yr = int(s[:4])
         if 1900 <= yr <= CURRENT_YEAR:
@@ -934,14 +1123,14 @@ def _parse_built_year(useapr_day: str) -> int | None:
     return None
 
 
-def _map_usage(usability: str, name: str, subdistrict: str, area_m2: float, rng: random.Random) -> tuple[str, bool]:
-    clean_nm = name.strip()
+def _map_usage(usability: Any, name: str, subdistrict: str, area_m2: float, rng: random.Random) -> tuple[str, bool]:
+    clean_nm = str(name or "").strip()
     if "시장" in clean_nm:
         return "전통시장/상점가", True
     if any(k in clean_nm for k in ("초등학교", "중학교", "고등학교", "대학교", "유치원", "캠퍼스")):
         return "교육연구시설", True
 
-    code = (usability or "").strip()
+    code = str(usability or "").strip()
     prefix = code[:2] if len(code) >= 2 else ""
     if prefix in USABILITY_PREFIX_MAP:
         return USABILITY_PREFIX_MAP[prefix], True
@@ -1018,7 +1207,7 @@ def _map_structure_and_year(
 
 
 def estimate_sprinkler_by_law(
-    built_year: int,
+    built_year: int | None,
     floors: int,
     total_area_m2: float,
     usage: str,
@@ -1027,14 +1216,15 @@ def estimate_sprinkler_by_law(
 
     Returns:
         (has_sprinkler, sprinkler_tier, sprinkler_status)
-        - sprinkler_tier: "full" | "partial" | "none"
+        - sprinkler_tier: "full" | "partial" | "none" | "unknown"
     """
-    if built_year >= 2018 and floors >= 6:
-        return True, "full", "전층 의무 추정 (2018년↑ · 6층↑)"
-    if built_year >= 2005 and floors >= 11:
-        return True, "full", "전층 의무 추정 (2005년↑ · 11층↑)"
-    if usage == "공동주택" and 1990 <= built_year <= 2004 and floors >= 16:
-        return False, "partial", "부분 의무 추정 (1990-2004년 · 16층↑ 층만)"
+    if built_year is not None:
+        if built_year >= 2018 and floors >= 6:
+            return True, "full", "전층 의무 추정 (2018년↑ · 6층↑)"
+        if built_year >= 2005 and floors >= 11:
+            return True, "full", "전층 의무 추정 (2005년↑ · 11층↑)"
+        if usage == "공동주택" and 1990 <= built_year <= 2004 and floors >= 16:
+            return False, "partial", "부분 의무 추정 (1990-2004년 · 16층↑ 층만)"
     if total_area_m2 >= 5000.0 and usage in {
         "전통시장/상점가",
         "제1·2종 근린생활시설",
@@ -1043,6 +1233,8 @@ def estimate_sprinkler_by_law(
         "교육연구시설",
     }:
         return True, "full", "의무 대상 추정 (연면적 5,000㎡↑)"
+    if built_year is None:
+        return False, "unknown", "미확인 (준공연도 미기재)"
     return False, "none", "미설치 추정 (법정 의무 기준 미만)"
 
 
@@ -1054,7 +1246,7 @@ def _infer_roof_and_basket(
     floors: int,
     area_m2: float,
     neighbor_count_30m: int,
-    dist_station_m: float,
+    dist_station_m: float | None,
     rng: random.Random,
 ) -> tuple[str, list[str]]:
     if structure == "철근콘크리트조":
@@ -1105,15 +1297,21 @@ def _infer_roof_and_basket(
         "일반목구조": "구조(기둥벽):목조",
     }
     scale_item = "건물규모:저층(1~2)" if floors <= 2 else ("건물규모:중층(3~5)" if floors <= 5 else "건물규모:고층(6+)")
-    dispatch_item = "출동도착:7분이상" if (dist_station_m >= 2800 or (dist_station_m >= 2200 and neighbor_count_30m >= 6)) else "출동도착:7분미만"
-
-    return roof_type, [
+    basket = [
         *place_items,
         wall_map.get(structure, "구조(기둥벽):철근콘크리트조"),
         f"구조(지붕):{roof_type}",
         scale_item,
-        dispatch_item,
     ]
+    if dist_station_m is not None:
+        dispatch_item = (
+            "출동도착:7분이상"
+            if (dist_station_m >= 2800 or (dist_station_m >= 2200 and neighbor_count_30m >= 6))
+            else "출동도착:7분미만"
+        )
+        basket.append(dispatch_item)
+
+    return roof_type, basket
 
 
 def compute_fire_risk(
@@ -1193,13 +1391,52 @@ def fuse_and_score_vworld_features(
     hub_dongs: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """LT_C_SPBD(도로명건물)와 LT_C_BLDGINFO(GIS건물통합정보)를 공간 결합하고 위험도를 계산한다."""
-    # 1) LT_C_BLDGINFO 인덱싱 (화면 순서와 무관하도록 좌표 기준 정렬)
+    # 1) LT_C_BLDGINFO 인덱싱 (동일 도형 자체 중복 제거 + 화면 순서와 무관하도록 결정적 정렬)
     cell_lat = 25.0 / M_PER_DEG_LAT
     cell_lon = 25.0 / 89000.0
     bldg_items: list[dict[str, Any]] = []
     bldg_grid: dict[tuple[int, int], list[int]] = {}
 
-    parsed_bldg: list[dict[str, Any]] = []
+    def _safe_flr(val: Any) -> int:
+        try:
+            v = int(float(val or 0))
+            return v if 1 <= v <= 120 else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def _safe_area(val: Any) -> int:
+        try:
+            v = float(val or 0)
+            return round(v * 10) if math.isfinite(v) and v > 0 else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def _has_text(val: Any) -> bool:
+        if val is None or isinstance(val, bool):
+            return False
+        return bool(str(val).strip())
+
+    def _bldg_richness(item: dict[str, Any]) -> tuple[int, int, int, int, int, int, str, str, str, str, str]:
+        p = item["props"]
+        real_cnt = sum(_has_text(p.get(k)) for k in ("useapr_day", "strct_cd", "usability", "grnd_flr", "bld_nm", "totalarea"))
+        flr = _safe_flr(p.get("grnd_flr"))
+        tot_a = _safe_area(p.get("totalarea"))
+        arch_a = _safe_area(p.get("archarea"))
+        return (
+            1 if item["has_ledger"] else 0,
+            real_cnt,
+            flr,
+            tot_a,
+            arch_a,
+            round(item["area"] * 10),
+            str(p.get("useapr_day") or ""),
+            str(p.get("strct_cd") or ""),
+            str(p.get("usability") or ""),
+            str(p.get("bld_nm") or ""),
+            str(p.get("pnu") or ""),
+        )
+
+    bldg_by_geom: dict[str, dict[str, Any]] = {}
     for feat in bldg_raw:
         geom_norm, clat, clon, area = round_geometry_and_metrics(feat.get("geometry") or {})
         if not geom_norm or area < 8.0:
@@ -1207,55 +1444,144 @@ def fuse_and_score_vworld_features(
         if clip_polygon is not None and not point_in_polygon(clon, clat, clip_polygon):
             continue
         p = feat.get("properties") or {}
-        has_ledger = bool((p.get("useapr_day") or "").strip() or (p.get("strct_cd") or "").strip() or (p.get("usability") or "").strip())
-        parsed_bldg.append({
+        has_ledger = bool(_has_text(p.get("useapr_day")) or _has_text(p.get("strct_cd")) or _has_text(p.get("usability")))
+        cand_item = {
             "geom": geom_norm,
+            "geom_key": canonical_geometry_key(geom_norm),
             "lat": clat,
             "lon": clon,
             "area": area,
             "props": p,
             "has_ledger": has_ledger,
             "matched": False,
-        })
+        }
+        gk = cand_item["geom_key"]
+        prev = bldg_by_geom.get(gk)
+        if prev is None or _bldg_richness(cand_item) > _bldg_richness(prev):
+            bldg_by_geom[gk] = cand_item
 
-    parsed_bldg.sort(key=lambda x: (round(x["lat"], 6), round(x["lon"], 6), -x["area"]))
+    parsed_bldg = sorted(bldg_by_geom.values(), key=lambda x: (round(x["lat"], 6), round(x["lon"], 6), -x["area"], x["geom_key"]))
     for idx, item in enumerate(parsed_bldg):
         bldg_items.append(item)
-        bldg_grid.setdefault((int(item["lat"] / cell_lat), int(item["lon"] / cell_lon)), []).append(idx)
+        bldg_grid.setdefault((math.floor(item["lat"] / cell_lat), math.floor(item["lon"] / cell_lon)), []).append(idx)
 
     merged_records: list[dict[str, Any]] = []
 
-    # 2) LT_C_SPBD(주 건물 도형 + 도로명주소·건물명) 기준으로 최근접 LT_C_BLDGINFO 결합
-    parsed_spbd: list[tuple[dict[str, Any], float, float, float, dict[str, Any]]] = []
+    # 2) LT_C_SPBD(주 건물 도형 + 도로명주소·건물명) 정규화 도형 기준 중복 제거 후 최근접 LT_C_BLDGINFO 1:1 결합
+    spbd_by_geom: dict[str, tuple[dict[str, Any], float, float, float, dict[str, Any], str]] = {}
+
+    def _spbd_richness(sp_props: dict[str, Any]) -> tuple[int, int, int, int, str, str]:
+        sn = str(sp_props.get("bd_mgt_sn") or "").strip()
+        has_sn = 1 if (len(sn) >= 19 and sn[:19].isdigit()) else 0
+        nm = str(sp_props.get("buld_nm") or sp_props.get("buld_nm_dc") or "").strip()
+        has_nm = 1 if nm else 0
+        flr = _safe_flr(sp_props.get("gro_flo_co"))
+        has_flr = 1 if flr > 0 else 0
+        return (has_sn, has_nm, has_flr, flr, sn, nm)
+
     for feat in spbd_raw:
         geom_norm, clat, clon, area = round_geometry_and_metrics(feat.get("geometry") or {})
         if not geom_norm or area < 10.0:
             continue
         if clip_polygon is not None and not point_in_polygon(clon, clat, clip_polygon):
             continue
-        parsed_spbd.append((geom_norm, clat, clon, area, feat.get("properties") or {}))
+        sp_props = feat.get("properties") or {}
+        gk = canonical_geometry_key(geom_norm)
+        prev = spbd_by_geom.get(gk)
+        if prev is None or _spbd_richness(sp_props) > _spbd_richness(prev[4]):
+            spbd_by_geom[gk] = (geom_norm, clat, clon, area, sp_props, gk)
 
-    parsed_spbd.sort(key=lambda x: (round(x[1], 6), round(x[2], 6), str(x[4].get("bd_mgt_sn") or "")))
-    for geom_norm, clat, clon, area, sp in parsed_spbd:
-        gx, gy = int(clat / cell_lat), int(clon / cell_lon)
-        best_idx: int | None = None
-        best_rank: tuple[int, float] = (1, 999.0)
+    parsed_spbd = sorted(
+        spbd_by_geom.values(),
+        key=lambda x: (round(x[1], 6), round(x[2], 6), str(x[4].get("bd_mgt_sn") or ""), x[5]),
+    )
+
+    def _extract_pnu19(props: dict[str, Any]) -> tuple[str, str]:
+        for k in ("pnu", "bd_mgt_sn"):
+            val = str(props.get(k) or "").strip()
+            if len(val) >= 19 and val[:19].isdigit():
+                return (val[:19], k)
+        return ("", "")
+
+    def _same_parcel(a: tuple[str, str], b: tuple[str, str]) -> bool | None:
+        """두 건물의 19자리 필지번호가 동일 필지인지 판정한다(미상 시 None).
+        pnu(1=대지, 2=산)와 구 bd_mgt_sn(0=대지, 1=산) 혼재를 고려한다."""
+        va, ka = a
+        vb, kb = b
+        if not va or not vb:
+            return None
+        if va[:10] != vb[:10] or va[11:19] != vb[11:19]:
+            return False
+        if ka == kb:
+            return va[10] == vb[10]
+        # pnu(1/2) vs bd_mgt_sn(0/1 또는 1/2): pnu=1(대지)는 bd_mgt_sn 0/1과 호환, pnu=2(산)는 bd_mgt_sn 1/2와 호환
+        pnu_d = va[10] if ka == "pnu" else vb[10]
+        sn_d = vb[10] if ka == "pnu" else va[10]
+        if pnu_d == "1":
+            return sn_d in ("0", "1")
+        if pnu_d == "2":
+            return sn_d in ("1", "2")
+        return pnu_d == sn_d
+
+    from scripts import bldg_hub_service
+
+    # 1:1 전역 우선순위 매칭:
+    # 동일 도형(geom_key) 일치 -> 거리 구간 -> 필지(PNU) 일치 -> 거리 -> 면적 유사도 -> 대장 충실도 순으로 연결한다.
+    # 도형이 일치하지 않는데 필지번호(PNU)가 다르거나 동일 필지라도 동명(1동/2동, 가동/나동 등)이 충돌하면 자동 매칭을 차단한다.
+    cand_edges: list[tuple[int, int, int, float, float, int, int, int]] = []
+    for sp_idx, (_, clat, clon, sp_area, sp_props, sp_gk) in enumerate(parsed_spbd):
+        sp_pnu = _extract_pnu19(sp_props)
+        sp_dong = bldg_hub_service._extract_effective_dong(
+            str(sp_props.get("buld_nm") or ""),
+            str(sp_props.get("buld_nm_dc") or ""),
+        )
+        gx, gy = math.floor(clat / cell_lat), math.floor(clon / cell_lon)
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for cand_idx in bldg_grid.get((gx + dx, gy + dy), ()):
                     cand = bldg_items[cand_idx]
-                    dist = to_meters(clat, clon, cand["lat"], cand["lon"])
-                    if dist <= 22.0:
-                        rank = (0 if cand["has_ledger"] else 1, dist)
-                        if rank < best_rank:
-                            best_rank = rank
-                            best_idx = cand_idx
+                    geom_exact = 0 if sp_gk == cand["geom_key"] else 1
+                    dist = 0.0 if geom_exact == 0 else to_meters(clat, clon, cand["lat"], cand["lon"])
+                    if geom_exact == 0 or dist <= 22.0:
+                        cand_pnu = _extract_pnu19(cand["props"])
+                        parcel_match = _same_parcel(sp_pnu, cand_pnu)
+                        if geom_exact == 1 and parcel_match is False:
+                            continue
+                        cand_dong = bldg_hub_service._extract_effective_dong(
+                            str(cand["props"].get("bld_nm") or ""),
+                            str(cand["props"].get("dong_nm") or ""),
+                        )
+                        if geom_exact == 1:
+                            if sp_dong and cand_dong and sp_dong != cand_dong:
+                                continue
+                            if (sp_dong != cand_dong) and dist > 2.5:
+                                continue
+                        dist_tier = 0 if dist <= 2.5 else (1 if dist <= 8.0 else 2)
+                        pnu_rank = 0 if parcel_match is True else 1
+                        area_diff = round(abs(sp_area - cand["area"]) / max(sp_area, cand["area"], 1.0), 3)
+                        cand_edges.append((
+                            geom_exact,
+                            dist_tier,
+                            pnu_rank,
+                            round(dist, 2),
+                            area_diff,
+                            0 if cand["has_ledger"] else 1,
+                            sp_idx,
+                            cand_idx,
+                        ))
+    cand_edges.sort()
 
-        bp = {}
-        if best_idx is not None:
-            bldg_items[best_idx]["matched"] = True
-            bp = bldg_items[best_idx]["props"]
+    sp_to_bldg: dict[int, int] = {}
+    for _, _, _, _, _, _, sp_idx, cand_idx in cand_edges:
+        if sp_idx in sp_to_bldg or bldg_items[cand_idx]["matched"]:
+            continue
+        bldg_items[cand_idx]["matched"] = True
+        sp_to_bldg[sp_idx] = cand_idx
 
+    seen_geom_keys: set[str] = set()
+    for sp_idx, (geom_norm, clat, clon, area, sp, gk) in enumerate(parsed_spbd):
+        bp = bldg_items[sp_to_bldg[sp_idx]]["props"] if sp_idx in sp_to_bldg else {}
+        seen_geom_keys.add(gk)
         merged_records.append({
             "geom": geom_norm,
             "lat": clat,
@@ -1265,12 +1591,41 @@ def fuse_and_score_vworld_features(
             "bp": bp,
         })
 
-    # 3) LT_C_SPBD에 없지만 LT_C_BLDGINFO에만 있는 주요 건축물(대장 정보 보유 및 35㎡ 이상) 보완
+    # 3) LT_C_SPBD에 없지만 LT_C_BLDGINFO에만 있는 주요 건축물(대장 정보 보유 및 35㎡ 이상) 보완 (정규화 도형 및 근접 동일건물 중복 차단)
+    spbd_anchor_grid: dict[tuple[int, int], list[tuple[float, float, float, str]]] = {}
+    for rec in merged_records:
+        sp_p = rec["sp"]
+        nm = (sp_p.get("buld_nm") or sp_p.get("buld_nm_dc") or "").strip()
+        spbd_anchor_grid.setdefault(
+            (math.floor(rec["lat"] / cell_lat), math.floor(rec["lon"] / cell_lon)), []
+        ).append((rec["lat"], rec["lon"], rec["area"], nm))
+
     for item in bldg_items:
         if item["matched"]:
             continue
         bp = item["props"]
         if item["area"] >= 35.0 and (item["has_ledger"] or (bp.get("bld_nm") or "").strip()):
+            gk = item["geom_key"]
+            if gk in seen_geom_keys:
+                continue
+            item_nm = (bp.get("bld_nm") or bp.get("dong_nm") or "").strip()
+            gx, gy = math.floor(item["lat"] / cell_lat), math.floor(item["lon"] / cell_lon)
+            is_near_dup = False
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for alat, alon, aarea, anm in spbd_anchor_grid.get((gx + dx, gy + dy), ()):
+                        if to_meters(item["lat"], item["lon"], alat, alon) <= 2.0:
+                            area_ratio = abs(item["area"] - aarea) / max(item["area"], aarea, 1.0)
+                            if area_ratio <= 0.15 or (item_nm and anm and item_nm == anm):
+                                is_near_dup = True
+                                break
+                    if is_near_dup:
+                        break
+                if is_near_dup:
+                    break
+            if is_near_dup:
+                continue
+            seen_geom_keys.add(gk)
             merged_records.append({
                 "geom": item["geom"],
                 "lat": item["lat"],
@@ -1290,11 +1645,11 @@ def fuse_and_score_vworld_features(
         p_cell_lon = 30.0 / 89000.0
         rec_grid: dict[tuple[int, int], list[int]] = {}
         for r_idx, (rlat, rlon) in enumerate(centroids):
-            rec_grid.setdefault((int(rlat / p_cell_lat), int(rlon / p_cell_lon)), []).append(r_idx)
+            rec_grid.setdefault((math.floor(rlat / p_cell_lat), math.floor(rlon / p_cell_lon)), []).append(r_idx)
 
         for poi in fire_pois:
             plat, plon = poi["lat"], poi["lon"]
-            gx, gy = int(plat / p_cell_lat), int(plon / p_cell_lon)
+            gx, gy = math.floor(plat / p_cell_lat), math.floor(plon / p_cell_lon)
             road_addr = poi.get("road_addr") or ""
             best_ridx: int | None = None
             best_rank: tuple[int, float] = (2, 999.0)
@@ -1318,6 +1673,15 @@ def fuse_and_score_vworld_features(
     out_features: list[dict[str, Any]] = []
     ledger_matched_count = 0
     matched_poi_total = 0
+
+    # 동일 필지 내 건물 수 집계 및 건축HUB 1:1 매칭 점유 집합 (다동·동명 누락 오연결 및 동일 대장 중복 사용 방지)
+    lot_bldg_counts: dict[str, int] = {}
+    for rec in merged_records:
+        sn_raw = str(rec["sp"].get("bd_mgt_sn") or rec["bp"].get("pnu") or "").strip()
+        if len(sn_raw) >= 19 and sn_raw[:19].isdigit():
+            lk = f"{sn_raw[:10]}:{sn_raw[11:19]}"
+            lot_bldg_counts[lk] = lot_bldg_counts.get(lk, 0) + 1
+    used_hub_ids: set[int] = set()
 
     for idx, rec in enumerate(merged_records):
         sp = rec["sp"]
@@ -1399,9 +1763,12 @@ def fuse_and_score_vworld_features(
             rng=rng,
         )
 
-        # 건축HUB 표제부 실측 데이터 매칭 (지붕 재질, 사용승인일, 주구조, 층수 보완)
-        from scripts import bldg_hub_service
-
+        # 건축HUB 표제부 실측 데이터 매칭 (지붕 재질, 사용승인일, 주구조, 층수 보완 — 1:1 점유 및 동명/필지 충돌 차단)
+        lot_cnt = (
+            lot_bldg_counts.get(f"{bd_sn[:10]}:{bd_sn[11:19]}", 1)
+            if (len(bd_sn) >= 19 and bd_sn[:19].isdigit())
+            else 1
+        )
         hub_rec = bldg_hub_service.match_building_hub_record(
             dong_indexes=hub_dongs or {},
             bd_mgt_sn=bd_sn,
@@ -1409,6 +1776,8 @@ def fuse_and_score_vworld_features(
             buld_no=buld_no,
             bld_nm=base_nm,
             dong_nm=dong_nm,
+            used_hub_ids=used_hub_ids,
+            lot_building_count=lot_cnt,
         )
         hub_roof: str | None = None
         hub_roof_raw = ""
@@ -1419,14 +1788,20 @@ def fuse_and_score_vworld_features(
             if hub_rec.get("structure") and not has_real_struct:
                 structure = str(hub_rec["structure"])
                 has_real_struct = True
-            if hub_rec.get("grnd_flr") and int(hub_rec["grnd_flr"]) >= 1 and not (bp.get("grnd_flr") or sp.get("gro_flo_co")):
+            if hub_rec.get("grnd_flr") and int(hub_rec["grnd_flr"]) >= 1 and not has_real_floors:
                 floors = min(120, int(hub_rec["grnd_flr"]))
+                has_real_floors = True
+                if tot_area < footprint_m2:
+                    total_area_m2 = round(footprint_m2 * floors, 1)
+            hub_tot_area = float(hub_rec.get("tot_area") or 0.0)
+            if tot_area < footprint_m2 and hub_tot_area >= footprint_m2:
+                total_area_m2 = round(hub_tot_area, 1)
             if hub_rec.get("roof"):
                 hub_roof = str(hub_rec["roof"])
                 hub_roof_raw = str(hub_rec.get("roof_raw") or "")
 
         has_sprinkler, sprinkler_tier, sprinkler_status = estimate_sprinkler_by_law(
-            built_year=built_year,
+            built_year=built_year if has_real_year else None,
             floors=floors,
             total_area_m2=total_area_m2,
             usage=usage,
@@ -1445,8 +1820,12 @@ def fuse_and_score_vworld_features(
             name = f"{subdistrict} {road_hint} ({short_usage})" if road_hint else f"{subdistrict} {short_usage} #{idx + 1:04d}"
             has_real_name = False
 
-        nearest_st = min(fire_stations, key=lambda st: to_meters(clat, clon, st["lat"], st["lon"]))
-        dist_station = round(to_meters(clat, clon, nearest_st["lat"], nearest_st["lon"]), 1)
+        if fire_stations:
+            nearest_st: dict[str, Any] | None = min(fire_stations, key=lambda st: to_meters(clat, clon, st["lat"], st["lon"]))
+            dist_station: float | None = round(to_meters(clat, clon, nearest_st["lat"], nearest_st["lon"]), 1)
+        else:
+            nearest_st = None
+            dist_station = None
 
         nearest_hyd_lat: float | None = None
         nearest_hyd_lon: float | None = None
@@ -1501,7 +1880,7 @@ def fuse_and_score_vworld_features(
             floors=floors,
             has_sprinkler=has_sprinkler,
             neighbor_count_30m=nb_cnt,
-            dist_fire_station_m=dist_station,
+            dist_fire_station_m=dist_station if dist_station is not None else 0.0,
             dist_hydrant_m=dist_hydrant,
             fire_poi_count=fire_poi_count,
             fire_poi_score=fire_poi_score,
@@ -1544,9 +1923,9 @@ def fuse_and_score_vworld_features(
                 "sprinkler_tier": sprinkler_tier,
                 "sprinkler_status": sprinkler_status,
                 "neighbor_count_30m": nb_cnt,
-                "nearest_fire_station": nearest_st["name"],
-                "nearest_station_lat": nearest_st["lat"],
-                "nearest_station_lon": nearest_st["lon"],
+                "nearest_fire_station": nearest_st["name"] if nearest_st else None,
+                "nearest_station_lat": nearest_st["lat"] if nearest_st else None,
+                "nearest_station_lon": nearest_st["lon"] if nearest_st else None,
                 "dist_fire_station_m": dist_station,
                 "nearest_hydrant_lat": nearest_hyd_lat,
                 "nearest_hydrant_lon": nearest_hyd_lon,
@@ -1578,13 +1957,22 @@ def fuse_and_score_vworld_features(
 DEMO_SNAPSHOT_PATH = ROOT_DIR / "data" / "demo_jochiwon.json.gz"
 DEMO_PLACE = {"title": "조치원역 (저장된 데모)", "address": "세종특별자치시 조치원읍", "lat": 36.6012, "lon": 127.2960}
 DEMO_NOTICE = "인증키가 없어 저장된 조치원역 일대 데이터를 보여줍니다. 다른 지역은 브이월드 인증키가 필요합니다."
+DEMO_OUTSIDE_NOTICE = "저장된 데모 범위(조치원역 일대) 밖입니다. 검색창에 '조치원'을 입력해 돌아오거나 VWORLD_API_KEY를 설정하세요."
+
+
+def _resolve_demo_snapshot_path() -> Path | None:
+    for cand in (BUNDLE_DIR / "data" / "demo_jochiwon.json.gz", DEMO_SNAPSHOT_PATH):
+        if cand.is_file():
+            return cand
+    return None
 
 
 @lru_cache(maxsize=1)
 def load_demo_snapshot() -> dict[str, Any] | None:
-    if not DEMO_SNAPSHOT_PATH.is_file():
+    snap_path = _resolve_demo_snapshot_path()
+    if snap_path is None:
         return None
-    with gzip.open(DEMO_SNAPSHOT_PATH, "rt", encoding="utf-8") as f:
+    with gzip.open(snap_path, "rt", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -1598,15 +1986,27 @@ def get_demo_dataset(min_lon: float, min_lat: float, max_lon: float, max_lat: fl
         for f in demo["buildings"]["features"]
         if min_lon <= f["properties"]["centroid_lon"] <= max_lon and min_lat <= f["properties"]["centroid_lat"] <= max_lat
     ]
+    c_lon = (min_lon + max_lon) * 0.5
+    c_lat = (min_lat + max_lat) * 0.5
+    nearby_stations = [
+        st
+        for st in demo["stations"]
+        if abs(float(st.get("lon", 0)) - c_lon) <= 0.12 and abs(float(st.get("lat", 0)) - c_lat) <= 0.10
+    ]
+    bldg_meta = {**demo["buildings"].get("metadata", {}), "building_count": len(features)}
+    fire_poi_total = sum(int(f["properties"].get("fire_poi_count") or 0) for f in features)
     return {
-        "buildings": {**demo["buildings"], "features": features},
-        "stations": demo["stations"],
+        "buildings": {**demo["buildings"], "metadata": bldg_meta, "features": features},
+        "stations": nearby_stations,
         "meta": {
             **demo["meta"],
             "demo": True,
-            "notice": DEMO_NOTICE,
+            "notice": DEMO_NOTICE if features else DEMO_OUTSIDE_NOTICE,
             "total_buildings": len(features),
-            "ledger_matched": sum(1 for f in features if f["properties"]["has_real_ledger"]),
+            "ledger_matched": sum(1 for f in features if f["properties"].get("has_real_ledger")),
+            "fire_poi_total": fire_poi_total,
+            "station_count": len(nearby_stations),
+            "elapsed_sec": 0.0,
         },
     }
 

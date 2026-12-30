@@ -5,18 +5,22 @@
 
 from __future__ import annotations
 
-import sys
 import threading
-import time
-import webbrowser
 
 import server
 from scripts import similar_fire_lsh
 
 
+def _warmup_lsh() -> None:
+    try:
+        similar_fire_lsh.get_lsh_index()
+    except Exception as exc:
+        print(f"[경고] LSH 인덱스 백그라운드 워밍업 실패: {exc}")
+
+
 def main() -> None:
     # 백그라운드에서 6개년 화재 LSH 인덱스를 미리 워밍업
-    threading.Thread(target=similar_fire_lsh.get_lsh_index, daemon=True).start()
+    threading.Thread(target=_warmup_lsh, daemon=True).start()
     server.main(default_path="/index_lsh.html")
 
 

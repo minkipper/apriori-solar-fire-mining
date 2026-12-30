@@ -89,12 +89,14 @@ def roc_auc(scores: list[float], labels: list[bool]) -> float:
 
 
 def auc_ci95(auc: float, n_pos: int, n_neg: int) -> tuple[float, float]:
-    """Hanley-McNeil(1982) 근사 95% 구간."""
+    """Hanley-McNeil(1982) 근사 95% 구간 (유효 범위 [0, 1]로 제한)."""
+    if n_pos <= 0 or n_neg <= 0 or math.isnan(auc):
+        return float("nan"), float("nan")
     q1 = auc / (2 - auc)
     q2 = 2 * auc * auc / (1 + auc)
     var = (auc * (1 - auc) + (n_pos - 1) * (q1 - auc * auc) + (n_neg - 1) * (q2 - auc * auc)) / (n_pos * n_neg)
     se = math.sqrt(max(var, 0.0))
-    return auc - 1.96 * se, auc + 1.96 * se
+    return max(0.0, auc - 1.96 * se), min(1.0, auc + 1.96 * se)
 
 
 def top_share_hit_rate(scores: list[float], labels: list[bool], share: float = 0.10) -> float:
@@ -136,16 +138,49 @@ def summarize(scores: list[float], labels: list[bool]) -> dict[str, Any]:
 
 
 # ───────────────────── 점수 (지도와 같은 공식) ─────────────────────
-def pcy_points(basket: set[str], rules: list[dict[str, Any]], key: str, coef: float) -> float:
-    """app_lsh.js evaluateBuilding의 PCY 부분: log2(최고 규칙) × 계수 + 규칙 2개 +3 / 3개 이상 +6, 0-60점."""
-    matched = [r for r in rules if all(it in basket for it in r["items"])]
+def _js_round(x: float) -> int:
+    """JavaScript Math.round()와 동일한 반올림(0.5는 +∞ 방향)으로 프론트엔드(app_lsh.js)와 일치시킨다."""
+    return math.floor(x + 0.5)
+
+
+def pcy_points(
+    basket: set[str],
+    rules: list[dict[str, Any]],
+    key: str,
+    coef: float,
+    cap: float | None = 60.0,
+    require_bonf: bool = True,
+) -> float:
+    """app_lsh.js evaluateBuilding의 PCY 부분: log2(최고 규칙) × 계수 + 규칙 2개 +3 / 3개 이상 +6, 0-60점(cap=None이면 상한 제거).
+
+    require_bonf=True(기본)일 때 key가 lift_prop/lift_cas이면 해당 타깃에서 본페로니를 통과한 규칙(bonf_prop/bonf_cas)만 반영한다.
+    """
+    if key == "lift_prop":
+        matched = [
+            r for r in rules
+            if all(it in basket for it in r["items"])
+            and r.get("lift_prop", 0.0) >= 1.15
+            and (not require_bonf or r.get("bonf_prop", True))
+        ]
+    elif key == "lift_cas":
+        matched = [
+            r for r in rules
+            if all(it in basket for it in r["items"])
+            and r.get("lift_cas", 0.0) >= 1.15
+            and (not require_bonf or r.get("bonf_cas", True))
+        ]
+    else:
+        matched = [r for r in rules if all(it in basket for it in r["items"]) and r.get(key, 0.0) > 1.0]
     if not matched:
         return 0.0
     top = max(r[key] for r in matched)
     if top <= 1.0:
         return 0.0
     boost = 6 if len(matched) >= 3 else 3 if len(matched) == 2 else 0
-    return float(max(0, min(60, round(math.log2(top) * coef + boost))))
+    raw = _js_round(math.log2(top) * coef + boost)
+    if cap is None:
+        return float(max(0, raw))
+    return float(max(0, min(cap, raw)))
 
 
 def struct_points(basket: set[str]) -> float:
@@ -156,22 +191,26 @@ def struct_points(basket: set[str]) -> float:
 
 
 def weather_delta(hum: float | None, wind: float | None, basket: set[str]) -> float:
-    """app_lsh.js computeWeatherDelta (인접 동수는 화재 기록에 없어 가연성 구조 가중만 반영)."""
+    """app_lsh.js computeWeatherDelta (인접 동수는 화재 기록에 없어 가연성 구조 가중만 반영; 결측·이상치 제외)."""
     delta = 0.0
-    if hum is not None:
+    if hum is not None and 0.0 < hum <= 100.0:
         if hum < 45:
             delta += (45 - hum) * 0.14
         elif hum > 65:
             delta -= (hum - 65) * 0.12
-    if wind is not None and wind > 4:
+    if wind is not None and 0.0 <= wind <= 100.0 and wind > 4:
         delta += (wind - 4) * 0.75
     if delta > 0 and ("구조(기둥벽):목조" in basket or "구조(기둥벽):샌드위치패널조" in basket):
         delta *= 1.15
-    return float(round(delta))
+    return float(_js_round(delta))
 
 
 def single_item_lifts(records: list[dict[str, Any]], flags: list[bool]) -> dict[str, float]:
+    if not flags:
+        return {}
     base = sum(flags) / len(flags)
+    if base <= 0.0:
+        return {}
     tot: dict[str, int] = {}
     pos: dict[str, int] = {}
     for r, f in zip(records, flags):
@@ -197,9 +236,13 @@ def train_tree(baskets: list[set[str]], labels: list[bool], depth: int) -> tuple
     return tree, vocab
 
 
-def zscale(xs: list[float]) -> list[float]:
-    lo, hi = min(xs), max(xs)
-    return [(x - lo) / (hi - lo) if hi > lo else 0.0 for x in xs]
+def zscale(xs: list[float], lo: float | None = None, hi: float | None = None) -> list[float]:
+    """고정 이론 범위(lo, hi) 또는 입력 범위로 [0, 1] 정규화한다 (시험셋 통계 누수 방지)."""
+    if not xs:
+        return []
+    lo_v = min(xs) if lo is None else lo
+    hi_v = max(xs) if hi is None else hi
+    return [(x - lo_v) / (hi_v - lo_v) if hi_v > lo_v else 0.0 for x in xs]
 
 
 # ───────────────────── 실행 ─────────────────────
@@ -207,7 +250,7 @@ def split(records: list[dict[str, Any]], years: tuple[int, ...]) -> list[dict[st
     return [r for r in records if r["year"] in years]
 
 
-def main() -> None:
+def main(write: bool = True) -> dict[str, Any]:
     nfds_path = resolve_nfds_path()
     print(f"[1/5] 소방청 데이터 로딩: {nfds_path.name}")
     all_props, records = load_building_records(nfds_path)
@@ -221,8 +264,8 @@ def main() -> None:
     p95_tune = p95_for(TUNE_TRAIN_YEARS)
     tune_rules, _ = derive_bonferroni_rules(tune_train, p95_tune, verbose=False)
     y_tune = [r["prop"] >= p95_tune for r in tune_valid]
-    pcy_tune = zscale([pcy_points(r["basket"], tune_rules, "max_lift", PCY_LOG_COEF_LIFT) for r in tune_valid])
-    st_tune = zscale([struct_points(r["basket"]) for r in tune_valid])
+    pcy_tune = zscale([pcy_points(r["basket"], tune_rules, "lift_prop", PCY_LOG_COEF_LIFT) for r in tune_valid], 0.0, 60.0)
+    st_tune = zscale([struct_points(r["basket"]) for r in tune_valid], 1.0, 10.0)
     tune_curve = {w: roc_auc([w * a + (1 - w) * b for a, b in zip(pcy_tune, st_tune)], y_tune) for w in WEIGHT_GRID}
     best_w = max(WEIGHT_GRID, key=lambda w: (round(tune_curve[w], 4), w))
     print("      " + " ".join(f"w={w}:{tune_curve[w]:.3f}" for w in WEIGHT_GRID) + f" → 고른 w={best_w}")
@@ -244,34 +287,48 @@ def main() -> None:
     }
 
     print("[4/5] 시험 기간 점수 계산")
-    pcy_lift = [pcy_points(r["basket"], rules, "max_lift", PCY_LOG_COEF_LIFT) for r in test]
+    pcy_lift_mixed = [pcy_points(r["basket"], rules, "max_lift", PCY_LOG_COEF_LIFT) for r in test]
+    pcy_lift = [pcy_points(r["basket"], rules, "lift_prop", PCY_LOG_COEF_LIFT) for r in test]
     pcy_ratio = [pcy_points(r["basket"], rules, "max_ratio", PCY_LOG_COEF_RATIO) for r in test]
     struct = [struct_points(r["basket"]) for r in test]
     night = [1.0 if "시간대:심야(00-06)" in r["basket"] else 0.0 for r in test]
     wdelta = [weather_delta(r.get("hum"), r.get("wind"), r["basket"]) for r in test]
-    pcy_scaled, st_scaled = zscale(pcy_lift), zscale(struct)
+    pcy_scaled, st_scaled = zscale(pcy_lift, 0.0, 60.0), zscale(struct, 1.0, 10.0)
 
     scores: dict[str, dict[str, Any]] = {}
     for key in ("property", "casualty"):
         y = labels[key]
         singles = single_item_lifts(train, train_labels[key])
-        single_best = [max((singles.get(it, 1.0) for it in r["basket"]), default=1.0) for r in test]
+        single_best = [
+            max((singles[it] for it in r["basket"] if it in singles), default=1.0)
+            for r in test
+        ]
         lift_key = "lift_prop" if key == "property" else "lift_cas"
         pcy_target = [pcy_points(r["basket"], rules, lift_key, PCY_LOG_COEF_LIFT) for r in test]
 
+        extra_trees: list[tuple[str, str, list[float]]] = []
         if key == "casualty":
             tr_b, te_b, depth = [casualty_basket(r) for r in train], [casualty_basket(r) for r in test], 6
+            tr_no_area, te_no_area = [r["basket"] for r in train], [r["basket"] for r in test]
+            t4, v4 = train_tree(tr_no_area, train_labels[key], 4)
+            t6, v6 = train_tree(tr_no_area, train_labels[key], 6)
+            extra_trees = [
+                ("tree_d4_no_area", "결정 트리 (깊이 4, 연면적 제외)", [predict(t4, b, v4) for b in te_no_area]),
+                ("tree_d6_no_area", "결정 트리 (깊이 6, 연면적 제외)", [predict(t6, b, v6) for b in te_no_area]),
+            ]
         else:
             tr_b, te_b, depth = [r["basket"] for r in train], [r["basket"] for r in test], 4
         tree, vocab = train_tree(tr_b, train_labels[key], depth)
         tree_scores = [predict(tree, b, vocab) for b in te_b]
 
         candidates: list[tuple[str, str, list[float]]] = [
-            ("pcy_lift", "지도 PCY 점수 (향상도 기준, 현재)", pcy_lift),
+            ("pcy_lift", "지도 PCY 점수 (재산피해 향상도 전용)", pcy_lift),
+            ("pcy_lift_mixed", "지도 PCY 점수 (재산·인명 혼합 max_lift)", pcy_lift_mixed),
             ("pcy_ratio", "지도 PCY 점수 (비율 배수 기준, 12/18 main)", pcy_ratio),
             ("pcy_target_only", "PCY 점수 (이 피해 종류의 향상도만)", pcy_target),
-            ("pcy_plus_weather", "PCY 점수 + 기상 보정", [a + b for a, b in zip(pcy_lift, wdelta)]),
-            ("mix_current", f"PCY {int(CURRENT_WEIGHT * 100)} : 구조 {int(round((1 - CURRENT_WEIGHT) * 100))}",
+            ("pcy_plus_weather", "PCY 점수 + 기상 보정", [max(0.0, min(100.0, a + b)) for a, b in zip(pcy_lift, wdelta)]),
+            ("mix_map_actual", "PCY 60 + 구조 10 (실제 지도 비중 합산)", [a + b for a, b in zip(pcy_lift, struct)]),
+            ("mix_current", f"PCY {int(CURRENT_WEIGHT * 100)} : 구조 {int(round((1 - CURRENT_WEIGHT) * 100))} (zscale 4배 증폭)",
              [CURRENT_WEIGHT * a + (1 - CURRENT_WEIGHT) * b for a, b in zip(pcy_scaled, st_scaled)]),
             ("mix_tuned", f"PCY {int(best_w * 100)} : 구조 {int(round((1 - best_w) * 100))} (2023으로 고른 비율)",
              [best_w * a + (1 - best_w) * b for a, b in zip(pcy_scaled, st_scaled)]),
@@ -279,6 +336,7 @@ def main() -> None:
             ("baseline_night", "단순 기준: 심야(00-06) 화재냐", night),
             ("baseline_single_item", "단순 기준: 단일 품목 최고 향상도 (쌍 없이)", single_best),
             ("tree", f"결정 트리 (깊이 {depth}{', 연면적 포함' if key == 'casualty' else ''})", tree_scores),
+            *extra_trees,
         ]
         scores[key] = {
             "name": "대형 재산피해" if key == "property" else "인명피해",
@@ -289,7 +347,7 @@ def main() -> None:
         print(f"      [{scores[key]['name']}] 기본 비율 {sum(y) / len(y):.1%}")
         for cid, label, _ in candidates:
             m = scores[key]["methods"][cid]
-            print(f"        {label:<40} AUC {m['auc']:.3f} ({m['auc_ci95'][0]:.3f}-{m['auc_ci95'][1]:.3f})  상위10% {m['top10_hit_rate']:.1%}")
+            print(f"        {label:<40} AUC {m['auc'] + 1e-12:.3f} ({m['auc_ci95'][0] + 1e-12:.3f}-{m['auc_ci95'][1] + 1e-12:.3f})  상위10% {m['top10_hit_rate']:.1%}")
 
     print("[5/5] 저장")
     report = {
@@ -311,10 +369,12 @@ def main() -> None:
         "metrics_note": "AUC 0.5는 무작위, 1.0은 완벽. 구간은 Hanley-McNeil 95%. 상위 10% 적중률은 점수 상위 10% 화재 중 실제 피해 비율",
         "targets": scores,
     }
-    REPORT_OUT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    DOC_OUT.parent.mkdir(parents=True, exist_ok=True)
-    DOC_OUT.write_text(render_markdown(report), encoding="utf-8")
-    print(f"      {REPORT_OUT.relative_to(ROOT_DIR)}, {DOC_OUT.relative_to(ROOT_DIR)}")
+    if write:
+        REPORT_OUT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        DOC_OUT.parent.mkdir(parents=True, exist_ok=True)
+        DOC_OUT.write_text(render_markdown(report), encoding="utf-8")
+        print(f"      {REPORT_OUT.relative_to(ROOT_DIR)}, {DOC_OUT.relative_to(ROOT_DIR)}")
+    return report
 
 
 def render_markdown(rep: dict[str, Any]) -> str:
@@ -340,7 +400,7 @@ def render_markdown(rep: dict[str, Any]) -> str:
         for m in t["methods"].values():
             lo, hi = m["auc_ci95"]
             lines.append(
-                f"| {m['label']} | {m['auc']:.3f} ({lo:.3f}-{hi:.3f}) | {m['top10_hit_rate']:.1%} | {m['top10_vs_base']:.2f}배 | {m['distinct_scores']} |"
+                f"| {m['label']} | {m['auc'] + 1e-12:.3f} ({lo + 1e-12:.3f}-{hi + 1e-12:.3f}) | {m['top10_hit_rate']:.1%} | {m['top10_vs_base']:.2f}배 | {m['distinct_scores']} |"
             )
         lines.append("")
     wt = rep["weight_tuning"]

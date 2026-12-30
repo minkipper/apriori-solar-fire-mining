@@ -56,8 +56,16 @@ def load_env(path=os.path.join(HERE, ".env")):
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 k, v = line.split("=", 1)
-                env[k.strip()] = v.strip()
+                env[k.strip()] = v.strip().strip('"').strip("'").strip()
     return env
+
+
+def _clean_api_key(val):
+    s = (val or "").strip().strip('"').strip("'").strip()
+    low = s.lower()
+    if not s or low.startswith(("your_", "your-", "여기에", "발급받은", "changeme", "replace_me", "<your")):
+        return ""
+    return s
 
 
 def to_float(s):
@@ -136,15 +144,15 @@ def build_basket(r):
     if floor is not None:
         if floor < 0:
             items.add("발화층:지하")
-        elif floor <= 1:
+        elif 0 < floor <= 1:
             items.add("발화층:1층")
-        elif floor <= 3:
+        elif 1 < floor <= 3:
             items.add("발화층:2~3층")
-        else:
+        elif floor > 3:
             items.add("발화층:4층이상")
 
     height = to_float(col(r, "GRND_NOFL", "건물층수(지상)"))
-    if height is not None and height >= 1:
+    if height is not None and 1 <= height <= 125:
         items.add("건물규모:" + ("저층(1~2)" if height <= 2 else "중층(3~5)" if height <= 5 else "고층(6+)"))
 
     dt = parse_dt(col(r, "RCPT_DT", "접수일시"))
@@ -154,10 +162,11 @@ def build_basket(r):
         arr = parse_dt(col(r, "GRNDS_ARVL_DT", "도착일시"))
         if arr and arr >= dt:
             mins = (arr - dt).total_seconds() / 60
-            items.add("출동도착:" + ("7분이상" if mins >= 7 else "7분미만"))
+            if mins <= 180:
+                items.add("출동도착:" + ("7분이상" if mins >= 7 else "7분미만"))
 
     hum = to_float(col(r, "HR_UNIT_HUM", "습도"))
-    if hum is not None and hum > 0:
+    if hum is not None and 0 < hum <= 100:
         items.add("습도:" + ("건조(<30)" if hum < 30 else "보통(30-60)" if hum < 60 else "습함(60+)"))
 
     dist = to_float(col(r, "FRSTN_GRNDS_DSTNC", "소방서거리(km)"))
@@ -170,7 +179,7 @@ def load_records(path, place):
     """(basket, 재산피해, 인명피해) 리스트와 재산피해 95% 분위수를 반환."""
     rows = list(iter_csv_rows(path))
     props = sorted(p for p in (to_float(col(r, "PRPT_DAM_AMT", "재산피해소계(천원)")) for r in rows) if p is not None)
-    p95 = props[int(len(props) * 0.95)] if props else 0
+    p95 = props[min(len(props) - 1, int(len(props) * 0.95))] if props else 0
     recs = []
     for r in rows:
         if place and not any(
@@ -394,12 +403,17 @@ def main():
     cand = {s: c for s, c in freq_h.items() if len(s) >= 2}
     total = count_itemsets(baskets, cand)
     n_rest = n - n_heavy
+    if n_rest <= 0:
+        sys.exit("나머지(대조군) 화재가 0건이라 비교할 수 없습니다. --place 조건을 넓혀 주세요.")
+    base_rate = n_heavy / n if n > 0 else 0.0
     rows = []
     for s, ch in cand.items():
-        c_rest = total[s] - ch
+        tot_s = total[s]
+        c_rest = max(0, tot_s - ch)
         sup_h, sup_r = ch / n_heavy, (c_rest + 0.5) / n_rest
+        lift = (ch / tot_s) / base_rate if (tot_s > 0 and base_rate > 0) else 0.0
         rows.append({"items": [vocab[i] for i in s], "count_heavy": ch, "count_rest": c_rest,
-                     "sup_heavy": sup_h, "sup_rest": sup_r, "ratio": sup_h / sup_r})
+                     "sup_heavy": sup_h, "sup_rest": sup_r, "ratio": sup_h / sup_r, "lift": lift})
     rows.sort(key=lambda r: (-r["ratio"], -r["count_heavy"]))
     top = rows[:args.top]
 
@@ -411,12 +425,12 @@ def main():
     audit = "(--no-llm 으로 건너뜀)"
     if not args.no_llm:
         print("[4/4] Upstage Solar 감사 ...")
-        key = env.get("UPSTAGE_API_KEY", "")
-        if not key or key.startswith("여기에"):
+        key = _clean_api_key(os.environ.get("UPSTAGE_API_KEY")) or _clean_api_key(env.get("UPSTAGE_API_KEY"))
+        if not key:
             audit = "(.env 에 UPSTAGE_API_KEY 가 없어 건너뜀)"
         else:
-            audit = call_solar(key, args.model or env.get("UPSTAGE_MODEL", "solar-pro4"),
-                               SOLAR_SYSTEM, solar_prompt(top, target_label, args.place))
+            model = args.model or (os.environ.get("UPSTAGE_MODEL") or "").strip() or env.get("UPSTAGE_MODEL", "solar-pro4")
+            audit = call_solar(key, model, SOLAR_SYSTEM, solar_prompt(top, target_label, args.place))
     else:
         print("[4/4] Solar 감사 건너뜀 (--no-llm)")
 

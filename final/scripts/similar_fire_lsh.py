@@ -1,8 +1,8 @@
 """본페로니 검증 PCY 규칙 + MinHash · LSH 기반 유사 과거 화재 사례 및 지역 화재 이력 탐색 모듈.
 
 교재(Mining of Massive Datasets) 1장(본페로니 원리) · 3장(MinHash & LSH) · 6장(PCY) 결합 파이프라인:
-1) PCY(k=2) + 본페로니 다중검정 보정을 통과한 125개 실질 복합 위험 규칙을 특징(Shingle/Token)으로 확장
-2) 소방청 6개년(2020-2025) 건축물 화재 150,893건 전체를 40-해시 MinHash 서명으로 압축하고
+1) PCY(k=2) + 본페로니 다중검정 보정(2타깃 α/2m)을 통과한 115개 실질 복합 위험 규칙을 특징(Shingle/Token)으로 확장
+2) 소방청 6개년(2020-2025) 화재유형 '건축,구조물' 화재 148,338건 전체를 40-해시 MinHash 서명으로 압축하고
    10개 밴드 × 4행(b=10, r=4, 임계치 ≈ 0.56) LSH 버킷에 인덱싱
 3) 브이월드 건물 클릭 시:
    - 도로명주소(시도·시군구·읍면동/관할센터) 기반 해당 지역의 실제 유사 화재 이력 조회
@@ -161,7 +161,7 @@ def _format_damage_krw(thousand_krw: int) -> str:
     if thousand_krw <= 0:
         return "피해 경미"
     man = thousand_krw / 10.0  # 만원 단위
-    if man >= 10000:
+    if round(man) >= 10000:
         eok = man / 10000.0
         return f"{eok:.1f}억원"
     return f"{round(man):,}만원"
@@ -195,7 +195,7 @@ def _build_row_basket(row: dict[str, str]) -> tuple[set[str], datetime | None]:
         items.add(f"구조(지붕):{roof_norm}")
 
     height = _to_float(row.get("GRND_NOFL"))
-    if height is not None and height >= 1:
+    if height is not None and 1 <= height <= 125:
         items.add("건물규모:" + ("저층(1~2)" if height <= 2 else "중층(3~5)" if height <= 5 else "고층(6+)"))
 
     dt = _parse_dt(row.get("RCPT_DT"))
@@ -208,10 +208,11 @@ def _build_row_basket(row: dict[str, str]) -> tuple[set[str], datetime | None]:
         arr = _parse_dt(row.get("GRNDS_ARVL_DT"))
         if arr and arr >= dt:
             mins = (arr - dt).total_seconds() / 60.0
-            items.add("출동도착:" + ("7분이상" if mins >= 7.0 else "7분미만"))
+            if mins <= 180.0:
+                items.add("출동도착:" + ("7분이상" if mins >= 7.0 else "7분미만"))
 
     hum = _to_float(row.get("HR_UNIT_HUM"))
-    if hum is not None and hum > 0:
+    if hum is not None and 0 < hum <= 100:
         items.add("습도:" + ("건조(<30)" if hum < 30 else "보통(30-60)" if hum < 60 else "습함(60+)"))
 
     return items, dt
@@ -235,7 +236,7 @@ class SimilarFireLSHIndex:
             if len(its) == 2:
                 tok = f"BONF#{idx:03d}"
                 vocab_list.append(tok)
-                self.bonf_rule_pairs.append((its[0], its[1], tok, float(r.get("max_ratio", 1.0))))
+                self.bonf_rule_pairs.append((its[0], its[1], tok, float(r.get("max_lift", r.get("max_ratio", 1.0)))))
 
         self.token_to_id: dict[str, int] = {tok: i for i, tok in enumerate(vocab_list)}
         self.id_to_token: list[str] = vocab_list
@@ -550,7 +551,7 @@ class SimilarFireLSHIndex:
 
         prop_krw = rec[11]
         dth, inj = rec[12], rec[13]
-        cas_str = f"사망 {dth}명 · 부상 {inj}명" if (dth or inj) else (
+        cas_str = f"사망 {dth}명 · 부상 {inj}명" if (dth and inj) else (
             f"사망 {dth}명" if dth else f"부상 {inj}명" if inj else "인명피해 없음"
         )
         region_str = f"{rec[2]} {rec[3]}".strip()
@@ -678,8 +679,9 @@ class SimilarFireLSHIndex:
         if prefer_casualty:
             scored_regional.sort(
                 key=lambda x: (
-                    *(-v for v in _cas_rank(self.records[x[2]])[:1]),
+                    -_cas_rank(self.records[x[2]])[0],
                     -x[0],
+                    -_cas_rank(self.records[x[2]])[1],
                     -_cas_rank(self.records[x[2]])[2],
                     -x[1],
                     -self.records[x[2]][11],
@@ -711,7 +713,10 @@ class SimilarFireLSHIndex:
             candidate_pids = set(range(len(self.pattern_sets)))
             used_fallback = True
 
-        candidate_fire_count = sum(len(self.pattern_records[pid]) for pid in candidate_pids)
+        lsh_bucket_pattern_count = len(candidate_pids)
+        lsh_bucket_fire_count = sum(len(self.pattern_records[pid]) for pid in candidate_pids)
+        evaluated_pattern_count = lsh_bucket_pattern_count
+        evaluated_fire_count = lsh_bucket_fire_count
         scored_patterns: list[tuple[float, int]] = []
         for pid in candidate_pids:
             c_set = self.pattern_sets[pid]
@@ -729,7 +734,8 @@ class SimilarFireLSHIndex:
                 major_rids = [
                     rid
                     for rid in self.pattern_records[pid]
-                    if purpose_match(self.records[rid])
+                    if rid not in regional_rids_set
+                    and purpose_match(self.records[rid])
                     and _eligible(self.records[rid])
                     and (not require_casualty or _has_cas(self.records[rid]))
                 ]
@@ -754,8 +760,6 @@ class SimilarFireLSHIndex:
                             min(self.records[rid][11], 5_000_000),
                         ),
                     )
-                if best_rid in regional_rids_set:
-                    continue
                 rec = self.records[best_rid]
                 dedup_key = (rec[2], rec[6], rec[8])
                 if dedup_key in seen_signatures:
@@ -769,7 +773,8 @@ class SimilarFireLSHIndex:
         remaining_sorted: list[tuple[float, int]] | None = None
 
         def _remaining() -> list[tuple[float, int]]:
-            nonlocal remaining_sorted
+            nonlocal remaining_sorted, used_fallback, evaluated_pattern_count, evaluated_fire_count
+            used_fallback = True
             if remaining_sorted is None:
                 remaining_sorted = [
                     (len(q_set & self.pattern_sets[pid]) / (len(q_set | self.pattern_sets[pid]) or 1), pid)
@@ -777,6 +782,8 @@ class SimilarFireLSHIndex:
                     if pid not in candidate_pids
                 ]
                 remaining_sorted.sort(key=lambda x: -x[0])
+                evaluated_pattern_count = len(self.pattern_sets)
+                evaluated_fire_count = len(self.records)
             return remaining_sorted
 
         if prefer_casualty:
@@ -794,7 +801,7 @@ class SimilarFireLSHIndex:
                 _collect_lsh_cases(_remaining())
 
         total_fires = len(self.records)
-        reduction_pct = round((1.0 - candidate_fire_count / max(1, total_fires)) * 100.0, 2)
+        reduction_pct = round((1.0 - evaluated_fire_count / max(1, total_fires)) * 100.0, 2)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         return {
@@ -817,8 +824,10 @@ class SimilarFireLSHIndex:
                 "query_bonferroni_rules": q_bonf_cnt,
                 "total_indexed_fires": total_fires,
                 "total_unique_patterns": len(self.pattern_sets),
-                "lsh_candidate_patterns": len(candidate_pids),
-                "lsh_candidate_fires": candidate_fire_count,
+                "lsh_bucket_patterns": lsh_bucket_pattern_count,
+                "lsh_bucket_fires": lsh_bucket_fire_count,
+                "lsh_candidate_patterns": evaluated_pattern_count,
+                "lsh_candidate_fires": evaluated_fire_count,
                 "candidate_reduction_pct": reduction_pct,
                 "used_fallback": used_fallback,
                 "query_ms": elapsed_ms,

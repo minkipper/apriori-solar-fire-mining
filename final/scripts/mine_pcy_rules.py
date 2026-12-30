@@ -197,7 +197,7 @@ def build_pre_fire_basket(row: dict[str, str]) -> set[str]:
         items.add(f"구조(지붕):{roof_norm}")
 
     height = to_float(col(row, "GRND_NOFL", "건물층수(지상)"))
-    if height is not None and height >= 1:
+    if height is not None and 1 <= height <= 125:
         items.add(
             "건물규모:"
             + ("저층(1~2)" if height <= 2 else "중층(3~5)" if height <= 5 else "고층(6+)")
@@ -224,10 +224,11 @@ def build_pre_fire_basket(row: dict[str, str]) -> set[str]:
         arr = parse_dt(col(row, "GRNDS_ARVL_DT", "도착일시"))
         if arr and arr >= dt:
             mins = (arr - dt).total_seconds() / 60.0
-            items.add("출동도착:" + ("7분이상" if mins >= 7.0 else "7분미만"))
+            if mins <= 180.0:
+                items.add("출동도착:" + ("7분이상" if mins >= 7.0 else "7분미만"))
 
     hum = to_float(col(row, "HR_UNIT_HUM", "습도"))
-    if hum is not None and hum > 0:
+    if hum is not None and 0 < hum <= 100:
         items.add(
             "습도:"
             + ("건조(<30)" if hum < 30 else "보통(30-60)" if hum < 60 else "습함(60+)")
@@ -341,10 +342,15 @@ def mine_rules() -> None:
         prop_val = to_float(col(row, "PRPT_DAM_AMT", "재산피해소계(천원)")) or 0.0
         all_props.append(prop_val)
 
-        place_l = col(row, "FCLT_PLC_LCLSF_NM", "장소대분류")
+        fire_type = col(row, "FIRE_TYPE_NM", "화재유형")
         place_m = col(row, "FCLT_PLC_MCLSF_NM", "장소중분류")
-        if place_l in {"자동차,철도차량", "임야", ""} or place_m == "야외":
-            continue
+        if fire_type:
+            if fire_type != "건축,구조물":
+                continue
+        else:
+            place_l = col(row, "FCLT_PLC_LCLSF_NM", "장소대분류")
+            if place_l in {"자동차,철도차량", "임야", ""} or place_m == "야외":
+                continue
 
         basket = build_pre_fire_basket(row)
         if len(basket) < 2:
@@ -365,8 +371,10 @@ def mine_rules() -> None:
         )
 
     all_props.sort()
-    p95_prop = all_props[int(len(all_props) * 0.95)] if all_props else 0.0
+    p95_prop = all_props[min(len(all_props) - 1, int(len(all_props) * 0.95))] if all_props else 0.0
     n_building = len(building_records)
+    if n_building == 0:
+        raise RuntimeError("분석 가능한 건축물 화재 레코드가 없습니다.")
     flags_prop = [r["prop"] >= p95_prop and p95_prop > 0 for r in building_records]
     flags_cas = [r["cas"] > 0 for r in building_records]
     n_heavy_prop = sum(flags_prop)
@@ -432,7 +440,7 @@ def mine_rules() -> None:
     }
     print(f"      유효 k=2 후보 쌍 {len(valid_cands):,}개 통계 검증 중 ...")
 
-    # 전체 75,798건 기준 정밀 통계(재산/인명 건수, 배수, 주요 발화요인/연소확대물) 산출
+    # 전체 건축물 화재 기준 정밀 통계(재산/인명 건수, 배수, 주요 발화요인/연소확대물) 산출
     relevant_ids = {i for s in valid_cands for i in s}
 
     total_cnt: Counter[tuple[int, ...]] = Counter()
@@ -470,13 +478,13 @@ def mine_rules() -> None:
         if tot < 15 or max(cp, cc) < 5:
             continue
 
-        sup_p = cp / n_heavy_prop
-        sup_rp = (tot - cp + 0.5) / n_rest_prop
-        ratio_prop = sup_p / sup_rp
+        sup_p = cp / n_heavy_prop if n_heavy_prop > 0 else 0.0
+        sup_rp = (tot - cp + 0.5) / n_rest_prop if n_rest_prop > 0 else 1.0
+        ratio_prop = sup_p / sup_rp if sup_rp > 0 else 0.0
 
-        sup_c = cc / n_heavy_cas
-        sup_rc = (tot - cc + 0.5) / n_rest_cas
-        ratio_cas = sup_c / sup_rc
+        sup_c = cc / n_heavy_cas if n_heavy_cas > 0 else 0.0
+        sup_rc = (tot - cc + 0.5) / n_rest_cas if n_rest_cas > 0 else 1.0
+        ratio_cas = sup_c / sup_rc if sup_rc > 0 else 0.0
 
         max_ratio = max(ratio_prop, ratio_cas)
         if max_ratio < 1.15:

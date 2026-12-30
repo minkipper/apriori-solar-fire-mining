@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -41,8 +42,10 @@ DEFAULT_SOLAR_MODELS = ("solar-pro4", "solar-pro3", "solar-pro2")
 def load_upstage_config() -> tuple[str, str]:
     """시스템 환경변수 또는 외부 .env 파일에서 UPSTAGE_API_KEY와 UPSTAGE_MODEL을 읽어온다."""
     env_vals, _ = vworld_service.read_external_env()
-    key = (os.environ.get("UPSTAGE_API_KEY") or env_vals.get("UPSTAGE_API_KEY") or "").strip()
-    model = (os.environ.get("UPSTAGE_MODEL") or env_vals.get("UPSTAGE_MODEL") or "").strip()
+    key = vworld_service.clean_api_key(os.environ.get("UPSTAGE_API_KEY")) or vworld_service.clean_api_key(
+        env_vals.get("UPSTAGE_API_KEY")
+    )
+    model = (os.environ.get("UPSTAGE_MODEL") or "").strip() or (env_vals.get("UPSTAGE_MODEL") or "").strip()
     return key, model
 
 
@@ -64,45 +67,71 @@ def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
     api_key, configured_model = load_upstage_config()
     if not api_key and DEMO_CHECKLIST_PATH.is_file():
         return json.loads(DEMO_CHECKLIST_PATH.read_text(encoding="utf-8"))
-    if not api_key or api_key.startswith("여기에"):
+    if not api_key:
         raise RuntimeError("UPSTAGE_API_KEY가 설정되어 있지 않습니다. (.env 또는 시스템 환경변수 확인)")
 
     b = payload.get("building") or {}
     ev = payload.get("evaluation") or {}
     env_ctx = payload.get("environment") or {}
     rules = payload.get("matched_rules") or []
+    risk_mode = str(payload.get("risk_mode") or "property")
+    cas_info = payload.get("casualty") if isinstance(payload.get("casualty"), dict) else None
 
     rules_lines = []
     for i, r in enumerate(rules[:3], 1):
-        items_str = " + ".join(r.get("items") or [])
+        if not isinstance(r, dict):
+            continue
+        items_str = " + ".join(str(x) for x in (r.get("items") or []))
         rules_lines.append(
             f"{i}) [{items_str}] -> {r.get('primary_target', '위험')} 평균의 {r.get('max_lift', r.get('max_ratio', 1.0))}배(향상도) "
             f"(발화: {r.get('top_cause', '미상')}, 확산: {r.get('top_spread', '미상')})"
         )
-    if rules_lines:
-        rules_text = "\n".join(rules_lines)
-    elif ev.get("pcyBonus"):
-        rules_text = "재산피해가 큰 규칙 없음 (PCY 점수는 인명피해가 잦은 조건에서 나옴)"
-    else:
-        rules_text = "발동된 고위험 PCY 규칙 없음"
+    rules_text = "\n".join(rules_lines) if rules_lines else "발동된 고위험 PCY 규칙 없음"
 
-    poi_names = ", ".join((b.get("fire_poi_names") or [])[:5])
-    poi_types = ", ".join(b.get("fire_poi_types") or [])
-    factors_text = ", ".join(b.get("risk_factors") or []) or "특이 취약 요인 없음"
+    cas_block = ""
+    if risk_mode == "casualty" and cas_info:
+        cas_block = (
+            f"\n- 현재 조회 모드: 인명피해 중심(결정 트리) · 인명피해 점수 {cas_info.get('score', '-')}점/100점 "
+            f"(과거 인명피해율 {cas_info.get('rate_pct', '-')}%, 평균의 {cas_info.get('lift', '-')}배)"
+        )
+
+    poi_names = ", ".join(str(x) for x in (b.get("fire_poi_names") or [])[:5])
+    poi_types = ", ".join(str(x) for x in (b.get("fire_poi_types") or []))
+    factors_text = ", ".join(str(x) for x in (b.get("risk_factors") or [])) or "특이 취약 요인 없음"
 
     similar_cases = payload.get("similar_cases") or []
     cases_block = ""
     if similar_cases:
         case_lines = []
         for i, c in enumerate(similar_cases[:4], 1):
+            if not isinstance(c, dict):
+                continue
+            try:
+                jacc_val = float(c.get("jaccard", 0) or 0)
+                if not math.isfinite(jacc_val):
+                    jacc_val = 0.0
+            except (TypeError, ValueError):
+                jacc_val = 0.0
             tag = "동일지역" if c.get("is_same_region") else "전국유사(LSH)"
             case_lines.append(
-                f"{i}) [{tag} · 유사도 {round(float(c.get('jaccard', 0)) * 100)}%] "
+                f"{i}) [{tag} · 유사도 {round(jacc_val * 100)}%] "
                 f"{c.get('date', '-')} {c.get('region', '')} ({c.get('center', '')}) | "
                 f"{c.get('place', '')} · {c.get('structure', '')} | "
                 f"원인: {c.get('cause', '')} · 피해: {c.get('property_display', '')} ({c.get('casualties', '')})"
             )
-        cases_block = "\n- 실제 과거 유사 화재 사례 (지역 이력 + MinHash·LSH 매칭):\n" + "\n".join(case_lines)
+        if case_lines:
+            cases_block = "\n- 실제 과거 유사 화재 사례 (지역 이력 + MinHash·LSH 매칭):\n" + "\n".join(case_lines)
+
+    if ev.get("unavailable") or ev.get("dynamicScore") is None:
+        score_summary_line = (
+            f"- 종합 위험도: 산정 보류 (PCY 규칙 데이터 미로드) · "
+            f"물리·공간 참고값 {ev.get('spatialBase', 0)}/40점{cas_block}"
+        )
+    else:
+        score_summary_line = (
+            f"- 종합 위험도: {ev.get('dynamicScore', 0)}점 / 100점 ({ev.get('dynamicGrade', '-')})\n"
+            f"- 점수 구성: PCY(k=2) {ev.get('pcyBonus', 0)}/60점 + 물리·공간 {ev.get('spatialBase', 0)}/40점 + 기상 보정 {ev.get('weatherDelta', 0)}점{cas_block}"
+        )
 
     user_prompt = f"""다음 건물의 실시간 화재 위험도 분석 결과를 바탕으로, 건물 관리자·거주자·점검자가 지금 바로 실행할 수 있는 맞춤형 화재 예방 브리핑과 체크리스트를 작성해 주세요.
 
@@ -112,12 +141,11 @@ def generate_solar_checklist(payload: dict[str, Any]) -> dict[str, Any]:
 - 주용도: {b.get('usage') or '-'} / 주구조: {b.get('structure') or '-'} / 지붕: {b.get('roof_type') or '-'}
 - 준공연도: {f"{b.get('built_year')}년 (경과 {b.get('age')}년)" if b.get('built_year') else '미기재'} / 지상 {b.get('floors') or '-'}층 / 연면적 {b.get('total_area_m2') or '-'}㎡
 - 외곽선 20m 이내 인접 건물: {b.get('neighbor_count_30m', 0)}동
-- 최근접 소방서: {b.get('nearest_fire_station') or '-'} ({b.get('dist_fire_station_m', '-')}m){f" / 소화전 거리: {b.get('dist_hydrant_m')}m" if b.get('dist_hydrant_m') is not None else ""}
+- 최근접 소방서: {b.get('nearest_fire_station') or '미확인'} ({f"{b.get('dist_fire_station_m')}m" if b.get('dist_fire_station_m') is not None else '거리 미확인'}){f" / 소화전 거리: {b.get('dist_hydrant_m')}m" if b.get('dist_hydrant_m') is not None else ""}
 - 입점 화기 취급 업소(POI): {b.get('fire_poi_count', 0)}곳 ({poi_types or '없음'}{f' / 예: {poi_names}' if poi_names else ''})
 
 [위험도 분석 결과]
-- 종합 위험도: {ev.get('dynamicScore', 0)}점 / 100점 ({ev.get('dynamicGrade', '-')})
-- 점수 구성: PCY(k=2) {ev.get('pcyBonus', 0)}/60점 + 물리·공간 {ev.get('spatialBase', 0)}/40점 + 기상 보정 {ev.get('weatherDelta', 0)}점
+{score_summary_line}
 - 물리·공간 취약 요인: {factors_text}
 - 현재 환경 조건: {env_ctx.get('time', '-')}, {env_ctx.get('season', '-')}, 습도 {env_ctx.get('humidity', '-')}%, 풍속 {env_ctx.get('wind', '-')} m/s
 - 발동된 PCY(k=2) 복합 위험 규칙:
@@ -243,6 +271,8 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
         # CORS 헤더를 보내지 않는다: 화면과 API가 같은 주소라 필요 없고,
         # "*"로 열어 두면 사용자가 방문한 아무 웹사이트가 이 서버의 응답을 읽을 수 있다.
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "no-referrer")
         if not getattr(self, "_custom_cache", False):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
@@ -258,15 +288,54 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
         hostname = host.rsplit(":", 1)[0] if not host.endswith("]") else host
         return hostname in ALLOWED_HOSTNAMES
 
+    def _origin_allowed(self) -> bool:
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        if origin.lower() == "null":
+            return False
+        server_host = self.server.server_address[0] if self.server else "127.0.0.1"
+        if server_host not in ("127.0.0.1", "localhost", "::1"):
+            return True
+        parsed_origin = urllib.parse.urlparse(origin)
+        if parsed_origin.scheme not in ("http", "https"):
+            return False
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
+        origin_netloc = (parsed_origin.netloc or "").strip().lower()
+        if host_hdr:
+            return origin_netloc == host_hdr
+        return (parsed_origin.hostname or "").lower() in ("localhost", "127.0.0.1", "::1")
+
+    def _drain_request_body(self, max_bytes: int = 65_536) -> None:
+        """오류 응답(403/415/404) 전 작은 요청 본문을 비워 Windows TCP RST(10053)를 방지한다."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self.close_connection = True
+            return
+        if 0 < length <= max_bytes:
+            try:
+                self.rfile.read(length)
+            except OSError:
+                self.close_connection = True
+        elif length > max_bytes:
+            self.close_connection = True
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         if not self._host_allowed():
+            self._drain_request_body()
             self.send_error(403, "Forbidden host")
+            return
+        if not self._origin_allowed():
+            self._drain_request_body()
+            self._send_json({"error": "허용되지 않은 Origin입니다."}, status=403)
             return
         # 다른 사이트가 사용자 몰래 보낸 요청(예: Solar API 사용량 소모)을 막는다.
         # application/json 요청은 브라우저가 사전 확인을 거치는데, 이 서버는 CORS를 허용하지 않으므로 막힌다.
         ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if ctype != "application/json":
+            self._drain_request_body()
             self._send_json({"error": "Content-Type은 application/json이어야 합니다."}, status=415)
             return
         if parsed.path == "/api/ai/checklist":
@@ -275,7 +344,26 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 if length <= 0 or length > 200_000:
                     raise ValueError("요청 본문 크기가 올바르지 않습니다.")
                 raw_body = self.rfile.read(length).decode("utf-8")
-                payload = json.loads(raw_body)
+                def _reject_const(val: str) -> Any:
+                    raise ValueError(f"허용되지 않은 JSON 상수입니다: {val}")
+                payload = json.loads(raw_body, parse_constant=_reject_const)
+                if not isinstance(payload, dict):
+                    raise ValueError("요청 본문은 JSON 객체여야 합니다.")
+                for dict_key in ("building", "evaluation", "environment", "casualty"):
+                    v = payload.get(dict_key)
+                    if v is not None and not isinstance(v, dict):
+                        raise ValueError(f"{dict_key} 필드는 객체여야 합니다.")
+                for list_key in ("matched_rules", "similar_cases"):
+                    v = payload.get(list_key)
+                    if v is not None and not isinstance(v, list):
+                        raise ValueError(f"{list_key} 필드는 배열이어야 합니다.")
+                for case in (payload.get("similar_cases") or [])[:4]:
+                    if not isinstance(case, dict):
+                        raise ValueError("similar_cases 항목은 객체여야 합니다.")
+                    if "jaccard" in case and case["jaccard"] is not None:
+                        jv = float(case["jaccard"])
+                        if not math.isfinite(jv):
+                            raise ValueError("similar_cases.jaccard는 유한한 숫자여야 합니다.")
             except Exception as exc:
                 self._send_json({"error": f"잘못된 요청 형식: {exc}"}, status=400)
                 return
@@ -284,7 +372,7 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 result = generate_solar_checklist(payload)
                 self._send_json(result)
             except Exception as exc:
-                self._send_json({"error": str(exc)}, status=502)
+                self._send_json({"error": vworld_service.redact_secrets(str(exc))}, status=502)
             return
 
         if parsed.path == "/api/fires/similar":
@@ -292,7 +380,24 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length", "0"))
                 if length <= 0 or length > 100_000:
                     raise ValueError("요청 본문 크기가 올바르지 않습니다.")
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                def _reject_const(val: str) -> Any:
+                    raise ValueError(f"허용되지 않은 JSON 상수입니다: {val}")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"), parse_constant=_reject_const)
+                if not isinstance(payload, dict):
+                    raise ValueError("요청 본문은 JSON 객체여야 합니다.")
+                raw_static = payload.get("static_basket")
+                raw_env = payload.get("env_items")
+                raw_pois = payload.get("fire_poi_types")
+                if raw_static is not None and not isinstance(raw_static, list):
+                    raise ValueError("static_basket은 배열이어야 합니다.")
+                if raw_env is not None and not isinstance(raw_env, list):
+                    raise ValueError("env_items는 배열이어야 합니다.")
+                if raw_pois is not None and not isinstance(raw_pois, list):
+                    raise ValueError("fire_poi_types는 배열이어야 합니다.")
+                raw_top_k = payload.get("top_k", 3)
+                if isinstance(raw_top_k, bool):
+                    raise ValueError("top_k는 정수여야 합니다.")
+                top_k = max(1, min(20, int(3 if raw_top_k is None else raw_top_k)))
             except Exception as exc:
                 self._send_json({"error": f"잘못된 요청 형식: {exc}"}, status=400)
                 return
@@ -302,15 +407,15 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
 
                 idx = similar_fire_lsh.get_lsh_index()
                 result = idx.query(
-                    static_basket=payload.get("static_basket") or [],
-                    env_items=payload.get("env_items") or [],
+                    static_basket=[str(x) for x in (raw_static or [])],
+                    env_items=[str(x) for x in (raw_env or [])],
                     address=str(payload.get("address") or ""),
                     subdistrict=str(payload.get("subdistrict") or ""),
                     nearest_station=str(payload.get("nearest_fire_station") or ""),
                     usage=str(payload.get("usage") or ""),
                     building_name=str(payload.get("building_name") or ""),
-                    fire_poi_types=payload.get("fire_poi_types") or [],
-                    top_k=int(payload.get("top_k") or 3),
+                    fire_poi_types=[str(x) for x in (raw_pois or [])],
+                    top_k=top_k,
                     prefer_casualty=bool(payload.get("prefer_casualty")),
                 )
                 self._send_json(result)
@@ -318,6 +423,7 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, status=500)
             return
 
+        self._drain_request_body()
         self._send_json({"error": "지원하지 않는 POST 경로입니다."}, status=404)
 
     def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
@@ -329,7 +435,13 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
+        if self.path.startswith("//"):
+            self.send_error(404, "Not Found")
+            return
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.netloc:
+            self.send_error(404, "Not Found")
+            return
         path = parsed.path
         if not self._host_allowed():
             self.send_error(403, "Forbidden host")
@@ -340,7 +452,7 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
             try:
                 lat = float((qs.get("lat", [""])[0] or "").strip())
                 lon = float((qs.get("lon", [""])[0] or "").strip())
-                if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+                if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
                     raise ValueError("위경도 범위를 벗어났습니다.")
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=400)
@@ -350,7 +462,7 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 weather = vworld_service.fetch_live_weather(lat, lon)
                 self._send_json(weather)
             except Exception as exc:
-                self._send_json({"error": str(exc)}, status=502)
+                self._send_json({"error": vworld_service.redact_secrets(str(exc))}, status=502)
             return
 
         if path == "/api/vworld/status":
@@ -370,17 +482,17 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 items = vworld_service.search_vworld_places(q, size=8)
                 self._send_json({"items": items})
             except Exception as exc:
-                self._send_json({"error": str(exc), "items": []}, status=502)
+                self._send_json({"error": vworld_service.redact_secrets(str(exc)), "items": []}, status=502)
             return
 
         if path == "/api/vworld/buildings":
             raw_bbox = (qs.get("bbox", [""])[0] or "").strip()
             try:
                 parts = [float(x) for x in raw_bbox.split(",")]
-                if len(parts) != 4:
-                    raise ValueError("bbox는 minLon,minLat,maxLon,maxLat 형식이어야 합니다.")
+                if len(parts) != 4 or not all(math.isfinite(v) for v in parts):
+                    raise ValueError("bbox는 유한한 숫자의 minLon,minLat,maxLon,maxLat 형식이어야 합니다.")
                 min_lon, min_lat, max_lon, max_lat = parts
-                if max_lon <= min_lon or max_lat <= min_lat:
+                if not (-180.0 <= min_lon < max_lon <= 180.0 and -90.0 <= min_lat < max_lat <= 90.0):
                     raise ValueError("유효하지 않은 bbox 범위입니다.")
                 if (max_lon - min_lon) > 0.065 or (max_lat - min_lat) > 0.055:
                     self._send_json(
@@ -398,7 +510,7 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
                 result = fetch(min_lon, min_lat, max_lon, max_lat)
                 self._send_json(result)
             except Exception as exc:
-                self._send_json({"error": str(exc)}, status=502)
+                self._send_json({"error": vworld_service.redact_secrets(str(exc))}, status=502)
             return
 
         if path.startswith("/api/vworld/wmts/"):
@@ -407,7 +519,12 @@ class JochiwonRequestHandler(SimpleHTTPRequestHandler):
             if len(segs) == 7:
                 _, _, _, layer, z_s, y_s, x_s = segs
                 x_clean = x_s.split(".")[0]
-                if layer in ALLOWED_WMTS_LAYERS and z_s.isdigit() and y_s.isdigit() and x_clean.isdigit():
+                if (
+                    layer in ALLOWED_WMTS_LAYERS
+                    and z_s.isascii() and z_s.isdigit()
+                    and y_s.isascii() and y_s.isdigit()
+                    and x_clean.isascii() and x_clean.isdigit()
+                ):
                     key, _ = vworld_service.load_vworld_config()
                     if not key:
                         self.send_error(503, "VWORLD_API_KEY not configured")

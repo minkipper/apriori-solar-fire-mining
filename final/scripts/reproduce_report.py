@@ -99,19 +99,24 @@ def rule_stability(rules: list[dict], rejected: list[dict], test: list[dict], p9
         y = labels[rule["primary_target"]]
         a, b = rule["items"]
         hit = [t for r, t in zip(test, y, strict=True) if a in r["basket"] and b in r["basket"]]
-        pos, n_pos = sum(hit), sum(y)
-        ratio = (pos / n_pos) / ((len(hit) - pos + 0.5) / (len(y) - n_pos))
-        return ratio >= KEEP_RATIO
+        if not hit:
+            return False
+        base = sum(y) / len(y)
+        lift = (sum(hit) / len(hit)) / base if base else 0.0
+        return lift >= KEEP_RATIO
+
+    def target_lift(rule: dict) -> float:
+        return float(rule["lift_prop"] if rule["primary_target"] == "대형 재산피해" else rule["lift_cas"])
 
     return {
         "passed_rules": len(rules),
         "passed_kept": sum(map(holds, rules)),
         "rejected_rules": len(rejected),
         "rejected_kept": sum(map(holds, rejected)),
-        # Passed rules start with larger ratios, so holding up better is not the effect of the test alone.
-        "passed_mean_ratio": round(sum(r["max_ratio"] for r in rules) / len(rules), 2),
-        "rejected_mean_ratio": round(sum(r["max_ratio"] for r in rejected) / len(rejected), 2),
-        "keep_ratio_threshold": KEEP_RATIO,
+        # Passed rules start with larger lifts, so holding up better is not the effect of the test alone.
+        "passed_mean_lift": round(sum(target_lift(r) for r in rules) / len(rules), 2) if rules else 0.0,
+        "rejected_mean_lift": round(sum(target_lift(r) for r in rejected) / len(rejected), 2) if rejected else 0.0,
+        "keep_lift_threshold": KEEP_RATIO,
     }
 
 
@@ -123,6 +128,8 @@ def grouped_metrics(counts: Counter, column: int, share: float = 0.10) -> tuple[
         groups.setdefault(key[column], [0, 0])[key[2]] += c
     n_neg, n_pos = (sum(g[i] for g in groups.values()) for i in (0, 1))
     room = take = (n_neg + n_pos) * share
+    if take <= 0 or n_pos == 0 or n_neg == 0:
+        return 0.0, float("nan")
     hits = wins = 0.0
     neg_below = n_neg
     for score in sorted(groups, reverse=True):
@@ -168,10 +175,12 @@ def paired_difference(a: list, b: list, y: list[bool], shares: tuple[float, ...]
     return out
 
 
-def score_pair_and_single(rules: list[dict], train: list[dict], test: list[dict], cut: float) -> tuple[list, list, list]:
+def score_pair_and_single(
+    rules: list[dict], train: list[dict], test: list[dict], cut: float, cap: float | None = 60.0
+) -> tuple[list, list, list]:
     lifts = vs.single_item_lifts(train, [r["prop"] >= cut for r in train])
-    pair = [vs.pcy_points(r["basket"], rules, "max_lift", vs.PCY_LOG_COEF_LIFT) for r in test]
-    single = [max((lifts.get(i, 1.0) for i in r["basket"]), default=1.0) for r in test]
+    pair = [vs.pcy_points(r["basket"], rules, "lift_prop", vs.PCY_LOG_COEF_LIFT, cap=cap) for r in test]
+    single = [max((lifts[i] for i in r["basket"] if i in lifts), default=1.0) for r in test]
     return pair, single, [r["prop"] >= cut for r in test]
 
 
@@ -182,8 +191,13 @@ def pair_vs_single(
     lifts = vs.single_item_lifts(train, [r["prop"] >= p95 for r in train])
     missed = [r["basket"] for r, p, t in zip(test, pair, y, strict=True) if t and p == 0]
 
-    def matches(pool: list[dict], basket: set[str]) -> bool:
-        return any(basket.issuperset(q["items"]) for q in pool)
+    def matches_prop(pool: list[dict], basket: set[str], require_bonf: bool) -> bool:
+        return any(
+            basket.issuperset(q["items"])
+            and q.get("lift_prop", 0.0) >= 1.15
+            and (not require_bonf or q.get("bonf_prop", True))
+            for q in pool
+        )
 
     return {
         "test_fires": len(test),
@@ -193,10 +207,12 @@ def pair_vs_single(
         # The single-condition baseline: everything in its top 10% is one large tie at the highest lift.
         "single_best_condition": max(lifts, key=lambda i: lifts[i]),
         "single_top_tie_share": round(sum(s == max(single) for s in single) / len(single), 4),
-        # Large losses no selected rule describes, split by why: trimmed after passing, rejected by the test, or never tested.
+        # Large losses no selected property rule describes, split by why: trimmed after passing, rejected by the test, or never tested.
         "large_loss_without_any_rule": len(missed),
-        "missed_but_matching_a_passed_pair": sum(matches(passed, b) for b in missed),
-        "missed_but_matching_only_a_rejected_pair": sum(matches(rejected, b) and not matches(passed, b) for b in missed),
+        "missed_but_matching_a_passed_pair": sum(matches_prop(passed, b, require_bonf=True) for b in missed),
+        "missed_but_matching_only_a_rejected_pair": sum(
+            matches_prop(rejected, b, require_bonf=False) and not matches_prop(passed, b, require_bonf=True) for b in missed
+        ),
     }
 
 
@@ -208,31 +224,34 @@ def alternatives(
     pair, _, y = score_pair_and_single(rules, train, test, p95)
     tree, vocab = vs.train_tree([r["basket"] for r in train], [r["prop"] >= p95 for r in train], 4)
     scores = [predict(tree, r["basket"], vocab) for r in test]
-    base = {"count_prop": sum(r["prop"] >= p95 for r in train), "count_cas": sum(r["cas"] > 0 for r in train)}
-    # The miner stores no lift for rejected pairs; same formula as for the passed ones.
-    with_lift = [
-        {**q, "max_lift": round(max(q[k] / q["total_fires"] / (n / len(train)) for k, n in base.items()), 2)} for q in rejected
-    ]
 
     def hits(s: list[float]) -> dict[str, float]:
         return {f"{k:.0%}": round(vs.top_share_hit_rate(s, y, k), 4) for k in shares}
 
-    def put_back(pool: list[dict]) -> dict:
-        every = [vs.pcy_points(r["basket"], pool, "max_lift", vs.PCY_LOG_COEF_LIFT) for r in test]
+    def put_back(pool: list[dict], require_bonf: bool) -> dict:
+        every = [vs.pcy_points(r["basket"], pool, "lift_prop", vs.PCY_LOG_COEF_LIFT, require_bonf=require_bonf) for r in test]
         recovered = [e for p, e, t in zip(pair, every, y, strict=True) if t and p == 0 and e > 0]
-        lowest_in_top10 = sorted(every, reverse=True)[int(len(every) * 0.10) - 1]
+        n_take = len(every) * 0.10
+        sorted_every = sorted(every, reverse=True)
+        lowest_in_top10 = sorted_every[min(len(sorted_every) - 1, max(0, int(n_take) - 1))]
+        strict_above = sum(s > lowest_in_top10 for s in every)
+        tied_at_cut = sum(s == lowest_in_top10 for s in every)
+        tie_share = max(0.0, min(1.0, (n_take - strict_above) / tied_at_cut)) if tied_at_cut else 0.0
+        rec_strict = sum(e > lowest_in_top10 for e in recovered)
+        rec_tied = sum(e == lowest_in_top10 for e in recovered)
+        rec_in_top10 = rec_strict + rec_tied * tie_share
         return {
             "hit_rate_by_share": hits(every),
             "auc": round(vs.roc_auc(every, y), 4),
             "large_losses_recovered": len(recovered),
-            "recovered_in_top10": sum(e >= lowest_in_top10 for e in recovered),
+            "recovered_in_top10": int(rec_in_top10) if rec_tied == 0 else round(rec_in_top10, 2),
         }
 
     return {
         "tree_hit_rate_by_share": hits(scores),
         "tree_minus_pair": paired_difference(scores, pair, y, shares),
-        "all_passed_pairs": put_back(passed),
-        "all_tested_pairs": put_back(passed + with_lift),
+        "all_passed_pairs": put_back(passed, require_bonf=True),
+        "all_tested_pairs": put_back(passed + rejected, require_bonf=False),
     }
 
 
@@ -241,14 +260,35 @@ def two_singles(basket: set[str], lifts: dict[str, float]) -> float:
     return round(math.prod(sorted((lifts.get(i, 1.0) for i in basket), reverse=True)[:2]), 6)
 
 
+def log_odds_interaction(train: list[dict], flags: list[bool], a: str, b: str) -> tuple[float, float, float]:
+    """2x2x2 분할표의 로그-오즈 교호작용항 gamma = log(OR_11) - log(OR_10) - log(OR_01) 및 양측 p-value(Wald)."""
+    # cells[(has_a, has_b)] = [neg, pos]
+    cells = {(0, 0): [0, 0], (1, 0): [0, 0], (0, 1): [0, 0], (1, 1): [0, 0]}
+    for r, y in zip(train, flags, strict=True):
+        cells[(int(a in r["basket"]), int(b in r["basket"]))][int(y)] += 1
+    # Haldane-Anscombe 0.5 보정으로 0-셀 방지
+    lo = {k: math.log((v[1] + 0.5) / (v[0] + 0.5)) for k, v in cells.items()}
+    gamma = lo[(1, 1)] - lo[(1, 0)] - lo[(0, 1)] + lo[(0, 0)]
+    se = math.sqrt(sum(1.0 / (v[0] + 0.5) + 1.0 / (v[1] + 0.5) for v in cells.values()))
+    z = gamma / se if se > 0 else 0.0
+    p = math.erfc(abs(z) / math.sqrt(2.0))
+    return gamma, z, p
+
+
 def interaction(rules: list[dict], train: list[dict], test: list[dict], p95: float) -> dict:
-    """Is a pair more than its two parts? Compare each rule with the product of its single lifts."""
+    """Is a pair more than its two parts? Compare each rule with the product of its single lifts and log-odds interaction."""
     pair, single, y = score_pair_and_single(rules, train, test, p95)
-    lifts = vs.single_item_lifts(train, [r["prop"] >= p95 for r in train])
+    train_flags = [r["prop"] >= p95 for r in train]
+    lifts = vs.single_item_lifts(train, train_flags)
     steel = [r for r in train if "구조(기둥벽):철골조" in r["basket"]]
     product = [two_singles(r["basket"], lifts) for r in test]
-    prop_rules = sorted((r for r in rules if r["primary_target"] == "대형 재산피해"), key=lambda r: -r["lift_prop"])
+    prop_rules = sorted(
+        (r for r in rules if r.get("bonf_prop", r["primary_target"] == "대형 재산피해")),
+        key=lambda r: -r["lift_prop"],
+    )
     expected = [lifts.get(r["items"][0], 1.0) * lifts.get(r["items"][1], 1.0) for r in prop_rules]
+    lo_stats = [log_odds_interaction(train, train_flags, r["items"][0], r["items"][1]) for r in prop_rules]
+    bonf_cut = 0.05 / len(prop_rules) if prop_rules else 0.05
     return {
         "hit_rate_by_share": {
             f"{share:.0%}": {
@@ -263,41 +303,56 @@ def interaction(rules: list[dict], train: list[dict], test: list[dict], p95: flo
         "steel_fires_in_industrial": round(sum("장소대:산업시설" in r["basket"] for r in steel) / len(steel), 4),
         "property_rules": len(prop_rules),
         "rules_above_product": sum(r["lift_prop"] > e for r, e in zip(prop_rules, expected, strict=True)),
+        "log_odds_positive_sig_p05": sum(g > 0 and p < 0.05 for g, _, p in lo_stats),
+        "log_odds_positive_sig_bonf": sum(g > 0 and p < bonf_cut for g, _, p in lo_stats),
+        "log_odds_negative_sig_p05": sum(g < 0 and p < 0.05 for g, _, p in lo_stats),
+        "log_odds_negative_sig_bonf": sum(g < 0 and p < bonf_cut for g, _, p in lo_stats),
         "top_rules": [
             {
                 "items": r["items"],
                 "lift": r["lift_prop"],
                 "single_lifts": [round(lifts.get(i, 1.0), 2) for i in r["items"]],
                 "product_of_singles": round(e, 2),
+                "log_odds_gamma": round(st[0], 3),
+                "log_odds_p": round(st[2], 4),
             }
-            for r, e in zip(prop_rules[:8], expected[:8], strict=True)
+            for r, e, st in zip(prop_rules[:8], expected[:8], lo_stats[:8], strict=True)
         ],
     }
 
 
 def sensitivity(all_props: list, records: list[dict]) -> list[dict]:
-    """Repeat the pair-vs-single comparison for other years and other definitions of a large loss."""
+    """Repeat the pair-vs-single comparison for other years (strict rolling origin) and other definitions of a large loss."""
     out = []
     for train_years, test_years, quantile in (
         ((2020, 2021), (2022,), 0.95),
         ((2020, 2021, 2022), (2023,), 0.95),
         (vs.TRAIN_YEARS, (2024,), 0.95),
-        (vs.TRAIN_YEARS, (2025,), 0.95),
+        ((2020, 2021, 2022, 2023, 2024), (2025,), 0.95),
         (vs.TRAIN_YEARS, vs.TEST_YEARS, 0.90),
         (vs.TRAIN_YEARS, vs.TEST_YEARS, 0.99),
     ):
         train, test = vs.split(records, train_years), vs.split(records, test_years)
         props = sorted(p for y, p in all_props if y in train_years)
-        cut = props[int(len(props) * quantile)]
+        cut = props[min(len(props) - 1, int(len(props) * quantile))]
         rules, _ = vs.derive_bonferroni_rules(train, cut, verbose=False)
-        pair, single, y = score_pair_and_single(rules, train, test, cut)
-        out.append({
+        pair, single, y = score_pair_and_single(rules, train, test, cut, cap=60.0)
+        row: dict[str, Any] = {
             "train": f"{train_years[0]}-{train_years[-1]}",
             "test": "-".join(map(str, test_years)),
             "large_loss_top_share": round(1 - quantile, 2),
             "pair_top10": round(vs.top_share_hit_rate(pair, y), 4),
             "single_top10": round(vs.top_share_hit_rate(single, y), 4),
-        })
+            "max_pair_score": max(pair),
+            "at_cap60_count": sum(s >= 60.0 for s in pair),
+        }
+        if quantile == 0.99:
+            pair_uncapped, _, _ = score_pair_and_single(rules, train, test, cut, cap=None)
+            row["at_cap60_share"] = round(row["at_cap60_count"] / len(pair), 4)
+            row["pair_uncapped_top10"] = round(vs.top_share_hit_rate(pair_uncapped, y, 0.10), 4)
+            row["pair_uncapped_top2"] = round(vs.top_share_hit_rate(pair_uncapped, y, 0.02), 4)
+            row["single_top2"] = round(vs.top_share_hit_rate(single, y, 0.02), 4)
+        out.append(row)
     return out
 
 
@@ -366,8 +421,19 @@ def lsh_quality() -> tuple[dict, dict]:
             cand.update(index.band_buckets[b].get(sig[b * rows : (b + 1) * rows], ()))
         found = top10(q, cand)
         t2 = time.perf_counter()
-        recalls.append(sum(x >= exact[-1] for x in found) / 10)
-        shares.append(len(cand) / len(patterns))
+        # 동점(tie) 보정 Recall@10: 10위 경계보다 엄격히 높은 항목은 실제 찾은 수만 인정하고,
+        # 10위 경계와 동점인 항목은 상위 10개에 남은 슬롯 수(tie_needed)까지만 인정한다.
+        if not exact:
+            recalls.append(1.0)
+        else:
+            cutoff = exact[-1]
+            strict_gt_needed = sum(x > cutoff for x in exact)
+            tie_needed = len(exact) - strict_gt_needed
+            found_gt = sum(x > cutoff for x in found)
+            found_eq = sum(x == cutoff for x in found)
+            recalls.append((found_gt + min(found_eq, tie_needed)) / len(exact))
+        cand_others = len(cand) - (1 if q in cand else 0)
+        shares.append(cand_others / max(1, len(patterns) - 1))
         t_exact.append(t1 - t0)
         t_lsh.append(t2 - t1)
     result = {
@@ -438,7 +504,7 @@ def draw(res: dict) -> None:
     )
     bar_chart(
         "fig3_rule_stability", "검정을 통과한 규칙이 이후 2년에도 더 잘 유지됐다",
-        f"2020-2023년 규칙이 2024-2025년에도 위험 배수 {KEEP_RATIO} 이상인 비율",
+        f"2020-2023년 규칙이 2024-2025년에도 향상도(Lift) {KEEP_RATIO} 이상인 비율 (2m 본페로니)",
         [("본페로니 통과", st["passed_kept"] / st["passed_rules"], f"{st['passed_kept'] / st['passed_rules']:.1%} ({st['passed_kept']}/{st['passed_rules']})", True),
          ("본페로니 탈락", st["rejected_kept"] / st["rejected_rules"], f"{st['rejected_kept'] / st['rejected_rules']:.1%} ({st['rejected_kept']}/{st['rejected_rules']})", False)],
     )
@@ -447,35 +513,81 @@ def draw(res: dict) -> None:
     no_rule = pv["large_loss_without_any_rule"]
     low = pv["test_large_loss"] - found - no_rule
     bar_chart(
-        "fig7_missed", f"놓친 화재 중 {no_rule}건은 걸린 규칙이 없다",
+        "fig7_missed", f"놓친 화재 중 {no_rule}건은 걸린 재산피해 규칙이 없다",
         f"2024-2025년 대형 재산피해 {pv['test_large_loss']:,}건을 상위 10%로 찾은 결과",
         [("찾음", found, f"약 {found:,}건", False), ("점수가 낮아 놓침", low, f"약 {low:,}건", False), ("걸린 규칙이 없음", no_rule, f"{no_rule}건", True)],
     )
-    auc = lambda label, key, on=False: (label, cas[key]["auc"] - 0.5, f"{cas[key]['auc']:.3f}", on)  # noqa: E731
-    bar_chart(
-        "fig4_casualty_auc", "인명피해는 재산피해와 따로 채점해야 한다",
-        "인명피해 AUC · 막대는 무작위(0.5)보다 나은 만큼",
-        [auc("재산피해 중심 점수", "pcy_lift"), auc("가장 위험한 조건 하나", "baseline_single_item"),
-         auc("같은 쌍을 인명피해로 채점", "pcy_target_only", True), auc("결정 트리 (연면적 추가)", "tree")],
-    )
+    # 그림 6: 0부터 시작하는 정직한 축 + 0.5 무작위 기준선 표시
+    left, width, step, top = 310, 860, 44, 92
+    cas_rows = [
+        ("재산피해 전용 점수", cas["pcy_lift"]["auc"], False),
+        ("가장 위험한 조건 하나", cas["baseline_single_item"]["auc"], False),
+        ("인명피해 검정을 통과한 쌍으로 채점", cas["pcy_target_only"]["auc"], True),
+        ("결정 트리 (깊이 4, 연면적 제외)", cas["tree_d4_no_area"]["auc"], False),
+        ("결정 트리 (깊이 6, 연면적 포함)", cas["tree"]["auc"], False),
+    ]
+    height = top + step * len(cas_rows) + 30
+    scale = (width - left - 120) / 0.70
+    x50 = left + 0.50 * scale
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" '
+        f'aria-label="인명피해 AUC" font-family="Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif">',
+        f'<rect width="{width}" height="{height}" fill="#ffffff"/>',
+        f'<text x="24" y="34" font-size="20" font-weight="700" fill="{INK}">인명피해는 재산피해와 따로 채점해야 한다</text>',
+        f'<text x="24" y="60" font-size="13" fill="{MUTED}">인명피해 AUC (0부터 표시 · 점선은 무작위 0.500 기준선)</text>',
+        f'<line x1="{left}" y1="{top - 8}" x2="{left}" y2="{height - 24}" stroke="{GRID}"/>',
+        f'<line x1="{x50:.1f}" y1="{top - 8}" x2="{x50:.1f}" y2="{height - 24}" stroke="#b91c1c" stroke-dasharray="4 4" stroke-width="1.2"/>',
+        f'<text x="{x50:.1f}" y="{height - 8}" font-size="12" text-anchor="middle" fill="#b91c1c">무작위 (0.500)</text>',
+    ]
+    for k, (label, val, emp) in enumerate(cas_rows):
+        y, w = top + k * step, max(val * scale, 5)
+        wt = 700 if emp else 400
+        parts += [
+            f'<text x="{left - 12}" y="{y + 16}" font-size="14" text-anchor="end" font-weight="{wt}" fill="{INK}">{escape(label)}</text>',
+            f'<path d="M{left} {y}h{w - 4:.1f}q4 0 4 4v14q0 4 -4 4h-{w - 4:.1f}z" fill="{EMPHASIS if emp else OTHER}"/>',
+            f'<text x="{left + w + 10:.1f}" y="{y + 16}" font-size="14" font-weight="{wt}" fill="{INK}">{val + 1e-12:.3f}</text>',
+        ]
+    FIGURES.mkdir(parents=True, exist_ok=True)
+    (FIGURES / "fig4_casualty_auc.svg").write_text("\n".join([*parts, "</svg>\n"]), encoding="utf-8")
+
     bar_chart(
         "fig5_pcy_time", "이 규모에서는 PCY가 단순 집계보다 빠르지 않다",
         f"건축물 화재 {fp['baskets']:,}건 · 세 방법의 빈발 쌍 {fp['frequent_pairs']}개는 같음 · 3회 중앙값",
         [("단순 집계", t["direct"], f"{t['direct']:.2f}초", False), ("A-Priori", t["apriori"], f"{t['apriori']:.2f}초", False), ("PCY", t["pcy"], f"{t['pcy']:.2f}초", True)],
     )
-    bar_chart(
-        "fig6_lsh", f"LSH는 {sim['mean_share_compared']:.1%}만 비교하고도 유사 화재 대부분을 찾는다",
-        f"화재 조건 패턴 {sim['distinct_patterns']:,}개 · 질의 {sim['queries']}개 평균 · 정확한 자카드 검색 대비",
-        [("비교한 비율", sim["mean_share_compared"], f"{sim['mean_share_compared']:.1%}", False), ("상위 10개 재현율", sim["mean_recall_at_10"], f"{sim['mean_recall_at_10']:.1%}", True)],
-    )
+    # 그림 8: 방향성이 다른 두 지표를 별도 게이지 카드로 분리
+    comp_pct = sim["mean_share_compared"] * 100
+    rec_pct = sim["mean_recall_at_10"] * 100
+    lsh_svg = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 215" role="img" '
+        'aria-label="LSH 효율과 재현율" font-family="Apple SD Gothic Neo, Malgun Gothic, Noto Sans KR, sans-serif">',
+        '<rect width="860" height="215" fill="#ffffff"/>',
+        f'<text x="24" y="34" font-size="20" font-weight="700" fill="{INK}">LSH는 {comp_pct:.1f}%만 비교하고도 유사 화재 대부분을 찾는다</text>',
+        f'<text x="24" y="60" font-size="13" fill="{MUTED}">화재 조건 패턴 {sim["distinct_patterns"]:,}개({sim["fires"]:,}건) · 질의 {sim["queries"]}개 평균 · 정확한 자카드 검색 대비</text>',
+        # 좌측 카드: 계산량 (낮을수록 좋음)
+        '<rect x="24" y="82" width="392" height="114" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>',
+        f'<text x="44" y="108" font-size="14" font-weight="700" fill="{INK}">후보 비교 비율 (낮을수록 빠름)</text>',
+        f'<text x="44" y="144" font-size="28" font-weight="800" fill="{INK}">{comp_pct:.1f}%</text>',
+        f'<text x="148" y="142" font-size="13" fill="{MUTED}">전수 비교 대비 {100 - comp_pct:.1f}% 생략</text>',
+        '<rect x="44" y="160" width="352" height="14" rx="7" fill="#e5e7eb"/>',
+        f'<rect x="44" y="160" width="{max(comp_pct / 100 * 352, 8):.1f}" height="14" rx="7" fill="{OTHER}"/>',
+        # 우측 카드: 정확도 (높을수록 좋음)
+        '<rect x="444" y="82" width="392" height="114" rx="8" fill="#fef2f2" stroke="#fecaca"/>',
+        f'<text x="464" y="108" font-size="14" font-weight="700" fill="{INK}">상위 10개 재현율 (높을수록 정확)</text>',
+        f'<text x="464" y="144" font-size="28" font-weight="800" fill="{EMPHASIS}">{rec_pct:.1f}%</text>',
+        f'<text x="582" y="142" font-size="13" fill="{MUTED}">최저 질의 재현율 {sim["min_recall_at_10"]:.0%}</text>',
+        '<rect x="464" y="160" width="352" height="14" rx="7" fill="#fee2e2"/>',
+        f'<rect x="464" y="160" width="{rec_pct / 100 * 352:.1f}" height="14" rx="7" fill="{EMPHASIS}"/>',
+        '</svg>\n',
+    ]
+    (FIGURES / "fig6_lsh.svg").write_text("\n".join(lsh_svg), encoding="utf-8")
 
 
 # ───────────────────── Run ─────────────────────
-def compute() -> dict:
+def compute(write_validation: bool = True) -> dict:
     path = resolve_nfds_path()
     print("[1/5] 시간 분할 검증 (validate_scores.py)")
-    vs.main()
-    report = json.loads(vs.REPORT_OUT.read_text(encoding="utf-8"))
+    report = vs.main(write=write_validation)
     all_props, records = vs.load_building_records(path)
     train, test = vs.split(records, vs.TRAIN_YEARS), vs.split(records, vs.TEST_YEARS)
     p95 = vs.p95_threshold([p for y, p in all_props if y in vs.TRAIN_YEARS])
@@ -530,7 +642,7 @@ def main() -> None:
     args = ap.parse_args()
     if args.check and not RESULTS.exists():
         sys.exit(f"{RESULTS.name} not found; run without --check first")
-    res = compute()
+    res = compute(write_validation=not args.check)
     if args.check:
         saved = json.loads(RESULTS.read_text(encoding="utf-8"))
         different = [k for k in res if k != "timing" and res[k] != saved.get(k)]

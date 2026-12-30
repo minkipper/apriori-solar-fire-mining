@@ -5,20 +5,20 @@
 <line x1="300" y1="84" x2="300" y2="372" stroke="#d9d9d9"/>
 <text x="288" y="108" font-size="15" text-anchor="end" font-weight="700" fill="#22303a">상위 2% · 쌍을 직접 셈</text>
 <path d="M300 92h406.0q4 0 4 4v14q0 4 -4 4h-406.0z" fill="#c4432f"/>
-<text x="720.0" y="108" font-size="15" font-weight="700" fill="#22303a">36.6%</text>
+<text x="720.0" y="108" font-size="15" font-weight="700" fill="#22303a">36.5%</text>
 <text x="288" y="154" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">상위 2% · 두 위험을 곱함</text>
-<path d="M300 138h270.1q4 0 4 4v14q0 4 -4 4h-270.1z" fill="#9aa3a8"/>
-<text x="584.1" y="154" font-size="15" font-weight="400" fill="#22303a">24.5%</text>
+<path d="M300 138h271.1q4 0 4 4v14q0 4 -4 4h-271.1z" fill="#9aa3a8"/>
+<text x="585.1" y="154" font-size="15" font-weight="400" fill="#22303a">24.5%</text>
 <text x="288" y="200" font-size="15" text-anchor="end" font-weight="700" fill="#22303a">상위 5% · 쌍을 직접 셈</text>
-<path d="M300 184h301.7q4 0 4 4v14q0 4 -4 4h-301.7z" fill="#c4432f"/>
-<text x="615.7" y="200" font-size="15" font-weight="700" fill="#22303a">27.3%</text>
+<path d="M300 184h302.7q4 0 4 4v14q0 4 -4 4h-302.7z" fill="#c4432f"/>
+<text x="616.7" y="200" font-size="15" font-weight="700" fill="#22303a">27.3%</text>
 <text x="288" y="246" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">상위 5% · 두 위험을 곱함</text>
-<path d="M300 230h271.5q4 0 4 4v14q0 4 -4 4h-271.5z" fill="#9aa3a8"/>
-<text x="585.5" y="246" font-size="15" font-weight="400" fill="#22303a">24.6%</text>
+<path d="M300 230h272.0q4 0 4 4v14q0 4 -4 4h-272.0z" fill="#9aa3a8"/>
+<text x="586.0" y="246" font-size="15" font-weight="400" fill="#22303a">24.6%</text>
 <text x="288" y="292" font-size="15" text-anchor="end" font-weight="700" fill="#22303a">상위 10% · 쌍을 직접 셈</text>
-<path d="M300 276h284.7q4 0 4 4v14q0 4 -4 4h-284.7z" fill="#c4432f"/>
-<text x="598.7" y="292" font-size="15" font-weight="700" fill="#22303a">25.8%</text>
+<path d="M300 276h285.6q4 0 4 4v14q0 4 -4 4h-285.6z" fill="#c4432f"/>
+<text x="599.6" y="292" font-size="15" font-weight="700" fill="#22303a">25.8%</text>
 <text x="288" y="338" font-size="15" text-anchor="end" font-weight="400" fill="#22303a">상위 10% · 두 위험을 곱함</text>
-<path d="M300 322h283.9q4 0 4 4v14q0 4 -4 4h-283.9z" fill="#9aa3a8"/>
-<text x="597.9" y="338" font-size="15" font-weight="400" fill="#22303a">25.7%</text>
+<path d="M300 322h283.8q4 0 4 4v14q0 4 -4 4h-283.8z" fill="#9aa3a8"/>
+<text x="597.8" y="338" font-size="15" font-weight="400" fill="#22303a">25.6%</text>
 </svg>

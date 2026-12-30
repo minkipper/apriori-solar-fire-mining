@@ -82,7 +82,7 @@ def fit_tree(
     n = all_bits.bit_count()
     pos = (all_bits & label_bits).bit_count()
     node = Node(n, pos)
-    if depth >= max_depth or pos == 0 or pos == n:
+    if n == 0 or depth >= max_depth or pos == 0 or pos == n or n < 2 * min_leaf:
         return node
 
     parent_impurity = gini(pos, n)
@@ -112,7 +112,10 @@ def predict(node: Node, basket: set[str] | Iterable[str], vocab: list[str]) -> f
     """장바구니가 도착하는 잎의 피해 비율을 돌려준다."""
     basket = basket if isinstance(basket, set) else set(basket)
     while node.feature is not None:
-        node = node.yes if vocab[node.feature] in basket else node.no  # type: ignore[assignment]
+        nxt = node.yes if vocab[node.feature] in basket else node.no
+        if nxt is None:
+            break
+        node = nxt
     return node.rate
 
 

@@ -45,6 +45,26 @@ FLOOR_AREA_BANDS = (
 )
 FLOOR_AREA_TOP = "연면적:1000㎡이상"
 
+# 소방청 HR_UNIT_WSPD_INFO 구간 문자열 -> 대표 풍속(m/s, 구간 중앙값)
+WIND_BAND_MIDPOINT: dict[str, float] = {
+    "0~4 m/s": 2.0,
+    "5~8 m/s": 6.5,
+    "9~12 m/s": 10.5,
+    "13~17 m/s": 15.0,
+    "18 m/s 이상": 19.0,
+}
+
+
+def parse_wind_ms(val: str | None) -> float | None:
+    """소방청 HR_UNIT_WSPD_INFO 구간 문자열 또는 숫자 풍속(m/s)을 실수로 변환한다."""
+    s = (val or "").strip()
+    if not s or s.upper() == "NONE":
+        return None
+    if s in WIND_BAND_MIDPOINT:
+        return WIND_BAND_MIDPOINT[s]
+    num = to_float(s)
+    return num if (num is not None and 0.0 <= num <= 100.0) else None
+
 
 def floor_area_item(gfa: float | None) -> str | None:
     if gfa is None or gfa <= 0:
@@ -109,10 +129,15 @@ def load_building_records(nfds_path: Path) -> tuple[list[tuple[int | None, float
         year = dt.year if dt else None
         all_props.append((year, prop_val))
 
-        place_l = col(row, "FCLT_PLC_LCLSF_NM", "장소대분류")
-        place_m = col(row, "FCLT_PLC_MCLSF_NM", "장소중분류")
-        if place_l in {"자동차,철도차량", "임야", ""} or place_m == "야외":
-            continue
+        fire_type = col(row, "FIRE_TYPE_NM", "화재유형")
+        if fire_type:
+            if fire_type != "건축,구조물":
+                continue
+        else:
+            place_l = col(row, "FCLT_PLC_LCLSF_NM", "장소대분류")
+            place_m = col(row, "FCLT_PLC_MCLSF_NM", "장소중분류")
+            if place_l in {"자동차,철도차량", "임야", ""} or place_m == "야외":
+                continue
 
         basket = build_pre_fire_basket(row)
         if len(basket) < 2:
@@ -121,6 +146,8 @@ def load_building_records(nfds_path: Path) -> tuple[list[tuple[int | None, float
         cas_val = to_float(col(row, "HNL_DAM_CNT", "인명피해(명)소계")) or 0.0
         cause = col(row, "IGTN_DMNT_LCLSF_NM", "발화요인대분류")
         spread = col(row, "CMBS_EXPOBJ_LCLSF_NM", "연소확대물대분류")
+        raw_hum = to_float(col(row, "HR_UNIT_HUM", "습도"))
+        clean_hum = raw_hum if (raw_hum is not None and 0.0 < raw_hum <= 100.0) else None
         building_records.append(
             {
                 "basket": basket,
@@ -130,8 +157,8 @@ def load_building_records(nfds_path: Path) -> tuple[list[tuple[int | None, float
                 "spread": "" if spread in SKIP_VALUES else spread,
                 "year": year,
                 "area_item": floor_area_item(to_float(col(row, "BLDG_GFA", "연면적(㎡)"))),
-                "hum": to_float(col(row, "HR_UNIT_HUM", "습도")),
-                "wind": to_float(col(row, "HR_UNIT_WSPD_INFO", "풍속")),
+                "hum": clean_hum,
+                "wind": parse_wind_ms(col(row, "HR_UNIT_WSPD_INFO", "풍속")),
             }
         )
     return all_props, building_records
@@ -140,7 +167,7 @@ def load_building_records(nfds_path: Path) -> tuple[list[tuple[int | None, float
 def p95_threshold(props: list[float]) -> float:
     """대형 재산피해 기준: 전체 화재(건축물 외 포함) 재산피해의 95백분위수."""
     ordered = sorted(props)
-    return ordered[int(len(ordered) * 0.95)] if ordered else 0.0
+    return ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))] if ordered else 0.0
 
 
 def derive_bonferroni_rules(
@@ -152,6 +179,23 @@ def derive_bonferroni_rules(
     """PCY (k=2) 후보 쌍 → 본페로니 보정 피셔 정확검정 → 용도별 균형 선택. (규칙, 통계)를 돌려준다."""
     log = print if verbose else (lambda *a, **k: None)
     n_building = len(building_records)
+    if n_building == 0:
+        return [], {
+            "n_building": 0,
+            "n_heavy_prop": 0,
+            "n_heavy_cas": 0,
+            "vocab_size": 0,
+            "bench_min_count": 0,
+            "stats_p": {},
+            "m_candidates": 0,
+            "bonferroni_alpha": alpha,
+            "bonferroni_strict_2target": alpha,
+            "raw_lift_passed": 0,
+            "bonferroni_passed_pool": 0,
+            "bonferroni_strict_passed_pool": 0,
+            "rejected_pool": [],
+            "passed_pool": [],
+        }
     flags_prop = [r["prop"] >= p95_prop and p95_prop > 0 for r in building_records]
     flags_cas = [r["cas"] > 0 for r in building_records]
     n_heavy_prop = sum(flags_prop)
@@ -254,48 +298,80 @@ def derive_bonferroni_rules(
         if tot < 15 or max(cp, cc) < 5:
             continue
 
-        sup_p = cp / n_heavy_prop
-        sup_rp = (tot - cp + 0.5) / n_rest_prop
-        ratio_prop = sup_p / sup_rp
+        sup_p = cp / n_heavy_prop if n_heavy_prop > 0 else 0.0
+        sup_rp = (tot - cp + 0.5) / n_rest_prop if n_rest_prop > 0 else 1.0
+        ratio_prop = sup_p / sup_rp if sup_rp > 0 else 0.0
 
-        sup_c = cc / n_heavy_cas
-        sup_rc = (tot - cc + 0.5) / n_rest_cas
-        ratio_cas = sup_c / sup_rc
+        sup_c = cc / n_heavy_cas if n_heavy_cas > 0 else 0.0
+        sup_rc = (tot - cc + 0.5) / n_rest_cas if n_rest_cas > 0 else 1.0
+        ratio_cas = sup_c / sup_rc if sup_rc > 0 else 0.0
 
         max_ratio = max(ratio_prop, ratio_cas)
         # 향상도(Lift) = 신뢰도 / 기본 비율 = P(대형피해 | 조건 쌍) / P(대형피해).
-        # ratio_*는 (대형피해 화재 안 비율) / (나머지 화재 안 비율)로 향상도와 다른 값이다.
-        # 후보 선별(1.15 이상)은 기존대로 ratio로 하고, 화면 표시와 점수는 향상도를 쓴다.
-        lift_prop = (cp / tot) / (n_heavy_prop / n_building)
-        lift_cas = (cc / tot) / (n_heavy_cas / n_building)
-        if max_ratio < 1.15:
+        # 선별·주 타깃·정렬·점수 계산을 모두 향상도(Lift) 기준으로 통일한다.
+        base_prop = n_heavy_prop / n_building
+        base_cas = n_heavy_cas / n_building
+        lift_prop = (cp / tot) / base_prop if base_prop > 0 else 0.0
+        lift_cas = (cc / tot) / base_cas if base_cas > 0 else 0.0
+        max_lift = max(lift_prop, lift_cas)
+        if max_lift < 1.15:
             continue
 
         raw_lift_passed += 1
-        p_prop = fisher_one_sided_greater(cp, tot, n_heavy_prop, n_building) if ratio_prop > 1.0 else 1.0
-        p_cas = fisher_one_sided_greater(cc, tot, n_heavy_cas, n_building) if ratio_cas > 1.0 else 1.0
-        p_min = min(p_prop, p_cas)
+        p_prop = fisher_one_sided_greater(cp, tot, n_heavy_prop, n_building) if lift_prop > 1.0 else 1.0
+        p_cas = fisher_one_sided_greater(cc, tot, n_heavy_cas, n_building) if lift_cas > 1.0 else 1.0
+        # 2개 타깃(대형 재산피해, 인명피해)을 동시 검정하므로 2*m 본페로니 보정 적용.
+        # 각 타깃별로 lift >= 1.15 와 p < alpha/(2m) 를 모두 통과해야 해당 타깃 규칙으로 인정한다.
+        bonf_prop = (lift_prop >= 1.15) and (p_prop < bonferroni_strict_2target)
+        bonf_cas = (lift_cas >= 1.15) and (p_cas < bonferroni_strict_2target)
 
         items = [vocab[i] for i in comb]
-        primary_target = "대형 재산피해" if ratio_prop >= ratio_cas else "인명피해"
+        if bonf_prop and bonf_cas:
+            primary_target = "대형 재산피해" if lift_prop >= lift_cas else "인명피해"
+            verified_max_lift = max(lift_prop, lift_cas)
+            verified_max_ratio = max(ratio_prop, ratio_cas)
+            p_min = min(p_prop, p_cas)
+        elif bonf_prop:
+            primary_target = "대형 재산피해"
+            verified_max_lift = lift_prop
+            verified_max_ratio = ratio_prop
+            p_min = p_prop
+        elif bonf_cas:
+            primary_target = "인명피해"
+            verified_max_lift = lift_cas
+            verified_max_ratio = ratio_cas
+            p_min = p_cas
+        else:
+            primary_target = "대형 재산피해" if lift_prop >= lift_cas else "인명피해"
+            verified_max_lift = max_lift
+            verified_max_ratio = max_ratio
+            eligible_ps = [
+                p for lv, p in ((lift_prop, p_prop), (lift_cas, p_cas)) if lv >= 1.15
+            ]
+            p_min = min(eligible_ps) if eligible_ps else min(p_prop, p_cas)
 
-        if p_min < bonferroni_strict_2target:
+        if bonf_prop or bonf_cas:
             bonferroni_strict_passed_pool += 1
 
-        if p_min >= bonferroni_alpha:
+        if not (bonf_prop or bonf_cas):
             rejected_pool.append(
                 {
                     "items": items,
                     "total_fires": tot,
                     "count_prop": cp,
                     "ratio_prop": round(ratio_prop, 2),
+                    "lift_prop": round(lift_prop, 2),
                     "count_cas": cc,
                     "ratio_cas": round(ratio_cas, 2),
+                    "lift_cas": round(lift_cas, 2),
                     "max_ratio": round(max_ratio, 2),
+                    "max_lift": round(max_lift, 2),
                     "primary_target": primary_target,
+                    "bonf_prop": False,
+                    "bonf_cas": False,
                     "p_value": p_min,
                     "p_display": format_p_value(p_min),
-                    "reject_reason": _build_reject_reason(tot, p_min, bonferroni_alpha),
+                    "reject_reason": _build_reject_reason(tot, p_min, bonferroni_strict_2target),
                 }
             )
             continue
@@ -312,7 +388,7 @@ def derive_bonferroni_rules(
             sname, snum = spread_cnt[comb].most_common(1)[0]
             top_spread_str = f"{sname} ({round(snum / tot * 100)}%)"
 
-        audit_label = "본페로니 검증 핵심 패턴" if max_ratio >= 2.0 else "본페로니 검증 주의 패턴"
+        audit_label = "본페로니 검증 핵심 패턴" if verified_max_lift >= 2.0 else "본페로니 검증 주의 패턴"
         checklist = build_checklist(items, top_cause_str, top_spread_str, primary_target)
 
         scored_rules.append(
@@ -326,10 +402,10 @@ def derive_bonferroni_rules(
                 "count_cas": cc,
                 "sup_cas": round(sup_c, 4),
                 "ratio_cas": round(ratio_cas, 2),
-                "max_ratio": round(max_ratio, 2),
+                "max_ratio": round(verified_max_ratio, 2),
                 "lift_prop": round(lift_prop, 2),
                 "lift_cas": round(lift_cas, 2),
-                "max_lift": round(max(lift_prop, lift_cas), 2),
+                "max_lift": round(verified_max_lift, 2),
                 "primary_target": primary_target,
                 "top_cause": top_cause_str,
                 "top_spread": top_spread_str,
@@ -337,29 +413,31 @@ def derive_bonferroni_rules(
                 "checklist": checklist,
                 "p_prop": p_prop,
                 "p_cas": p_cas,
+                "bonf_prop": bonf_prop,
+                "bonf_cas": bonf_cas,
                 "p_value": p_min,
                 "p_display": format_p_value(p_min),
                 "bonferroni_pass": True,
             }
         )
 
-    # 용도별 균형 확보 + 전체 상위 고위험 규칙 병합 (중복 제거)
+    # 용도별 균형 확보 + 전체 상위 고위험 규칙 병합 (중복 제거, 타깃별 본페로니 통과 규칙만 각 타깃 슬롯에 배정)
     selected_map: dict[tuple[str, ...], dict[str, Any]] = {}
     for usage in TARGET_USAGES:
         u_tag = f"장소중:{usage}"
         u_rules = [r for r in scored_rules if u_tag in r["items"]]
-        u_prop = sorted(u_rules, key=lambda r: (-r["ratio_prop"], -r["count_prop"]))[:16]
-        u_cas = sorted(u_rules, key=lambda r: (-r["ratio_cas"], -r["count_cas"]))[:12]
+        u_prop = sorted((r for r in u_rules if r["bonf_prop"]), key=lambda r: (-r["lift_prop"], -r["count_prop"]))[:16]
+        u_cas = sorted((r for r in u_rules if r["bonf_cas"]), key=lambda r: (-r["lift_cas"], -r["count_cas"]))[:12]
         for r in u_prop + u_cas:
             selected_map[tuple(r["items"])] = r
 
-    global_top = sorted(scored_rules, key=lambda r: (-r["max_ratio"], -r["total_fires"]))[:80]
+    global_top = sorted(scored_rules, key=lambda r: (-r["max_lift"], -r["total_fires"]))[:80]
     for r in global_top:
         selected_map[tuple(r["items"])] = r
 
     final_rules = sorted(
         selected_map.values(),
-        key=lambda r: (-r["max_ratio"], -max(r["count_prop"], r["count_cas"])),
+        key=lambda r: (-r["max_lift"], -max(r["count_prop"], r["count_cas"])),
     )
 
     info = {
@@ -416,16 +494,22 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
             key = tuple(pr.get("items", []))
             if key in rejected_lookup:
                 rejected_from_unfiltered.append(rejected_lookup[key])
-        rejected_from_unfiltered.sort(key=lambda r: (-r["max_ratio"], -r["p_value"]))
+        rejected_from_unfiltered.sort(key=lambda r: (-r["max_lift"], -r["p_value"]))
     elif RULES_BONF_OUT.exists():
-        # 1217 폴더에는 기존 무검정 규칙 파일이 없다. 다시 돌려도 지난 비교 결과(137개 중 14개 기각)를 지우지 않게 이어 쓴다.
+        # final 폴더에는 기존 무검정 규칙 파일이 없다. 지난 비교 목록(137개 중 14개 기각)을 유지하되 최신 2타깃 보정 수치로 갱신한다.
         old_bonf = json.loads(RULES_BONF_OUT.read_text(encoding="utf-8")).get("metadata", {}).get("bonferroni", {})
         prev_selected_count = int(old_bonf.get("prev_selected_count", 0))
-        rejected_from_unfiltered = list(old_bonf.get("rejected_from_unfiltered_rules", []))
+        rejected_lookup = {tuple(r["items"]): r for r in rejected_pool}
+        for old_r in old_bonf.get("rejected_from_unfiltered_rules", []):
+            key = tuple(old_r.get("items", []))
+            rejected_from_unfiltered.append(rejected_lookup.get(key, old_r))
+        rejected_from_unfiltered.sort(
+            key=lambda r: (-float(r.get("max_lift", r.get("max_ratio", 0.0))), -float(r.get("p_value", 0.0)))
+        )
 
     print(
         f"      유효 후보 M={m_candidates}쌍 | Lift>=1.15={raw_lift_passed}쌍 -> "
-        f"본페로니(p<{bonferroni_alpha:.6f}) 통과={bonferroni_passed_pool}쌍 "
+        f"본페로니(2타깃 p<{bonferroni_strict_2target:.6f}) 통과={bonferroni_passed_pool}쌍 "
         f"(기각={len(rejected_pool)}쌍) | 기존 선택분 중 기각={len(rejected_from_unfiltered)}/{prev_selected_count}개"
     )
 
@@ -440,7 +524,7 @@ def mine_bonferroni_rules(alpha: float = 0.05) -> None:
             "n_heavy_property": n_heavy_prop,
             "n_casualty": n_heavy_cas,
             "vocab_size": vocab_size,
-            "lift_note": "lift_* = P(피해|조건 쌍) / P(피해) (향상도). ratio_* = (피해 화재 안 비율) / (나머지 화재 안 비율), 후보 선별(1.15 이상)에만 사용.",
+            "lift_note": "lift_* = P(피해|조건 쌍) / P(피해) (향상도). 후보 선별(1.15 이상)·주 타깃·정렬·점수 계산을 모두 향상도 기준으로 통일. ratio_* = (피해 화재 안 비율) / (나머지 화재 안 비율)(참고용).",
             "benchmark": {
                 "min_support": 0.01,
                 "min_count": bench_min_count,
